@@ -56,7 +56,7 @@ Monorepo (npm workspaces) for the Twiggy commerce API, MCP server, and Genie web
 3. Keep **Root Directory** blank (repo root) so npm workspaces resolve `@twiggy/shared`.
 4. Set:
    - **Runtime:** Node
-   - **Build Command:** `npm ci && npm run build:api && npm run db:generate`
+   - **Build Command:** `npm ci --include=dev && npm run db:generate && npm run build:api`
    - **Start Command:** `npm run db:deploy && npm run start -w @twiggy/api`
    - **Health Check Path:** `/health`
 5. Add environment variables in Render:
