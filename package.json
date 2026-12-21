@@ -1,0 +1,36 @@
+{
+  "name": "twiggy",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "npm run build -w @twiggy/shared && npm run build -w @twiggy/api && npm run build -w @twiggy/web",
+    "build:shared": "npm run build -w @twiggy/shared",
+    "build:api": "npm run build -w @twiggy/shared && npm run build -w @twiggy/api",
+    "build:web": "npm run build -w @twiggy/shared && npm run build -w @twiggy/web",
+    "dev:api": "npm run dev -w @twiggy/api",
+    "dev:web": "npm run dev -w @twiggy/web",
+    "db:generate": "npm run db:generate -w @twiggy/api",
+    "db:migrate": "npm run db:migrate -w @twiggy/api",
+    "db:deploy": "npm run db:deploy -w @twiggy/api",
+    "db:seed": "npm run db:seed -w @twiggy/api",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "npm run typecheck -w @twiggy/shared && npm run typecheck -w @twiggy/api && npm run typecheck -w @twiggy/web",
+    "test": "npm run test -w @twiggy/api"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.30.0",
+    "eslint": "^9.30.0",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.38.0"
+  }
+}
