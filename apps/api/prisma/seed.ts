@@ -1,87 +1,101 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { loadAndValidateDataset } from './seed-data.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(here, '../../../.env') });
 
-const BATCH_SIZE = 100;
+const DISH_BATCH_SIZE = 500;
 
 async function main(): Promise<void> {
   const { restaurants, dishes } = loadAndValidateDataset();
   const prisma = new PrismaClient();
+  const now = new Date();
 
   try {
     console.log(
-      `Seeding ${restaurants.length} restaurants and ${dishes.length} dishes (idempotent upsert)...`,
+      `Seeding ${restaurants.length} restaurants and ${dishes.length} dishes (idempotent bulk upsert)...`,
     );
 
-    for (const r of restaurants) {
-      await prisma.restaurant.upsert({
-        where: { id: r.id },
-        create: {
-          id: r.id,
-          name: r.name,
-          city: r.city,
-          cuisine: r.cuisine,
-          description: r.description,
-          lat: r.lat,
-          lng: r.lng,
-          rating: r.rating,
-          openHours: r.open_hours,
-          isOpen: r.is_open,
-          priceBand: r.price_band,
-        },
-        update: {
-          name: r.name,
-          city: r.city,
-          cuisine: r.cuisine,
-          description: r.description,
-          lat: r.lat,
-          lng: r.lng,
-          rating: r.rating,
-          openHours: r.open_hours,
-          isOpen: r.is_open,
-          priceBand: r.price_band,
-        },
-      });
-    }
+    const restaurantValues = restaurants.map(
+      (r) => Prisma.sql`(
+        ${r.id},
+        ${r.name},
+        ${r.city},
+        ${r.cuisine},
+        ${r.description},
+        ${r.lat},
+        ${r.lng},
+        ${r.rating},
+        ${r.open_hours},
+        ${r.is_open},
+        ${r.price_band},
+        ${now},
+        ${now}
+      )`,
+    );
 
-    // Batch dish upserts inside short transactions so reruns stay fast and safe on Neon.
-    for (let i = 0; i < dishes.length; i += BATCH_SIZE) {
-      const batch = dishes.slice(i, i + BATCH_SIZE);
-      await prisma.$transaction(
-        batch.map((d) =>
-          prisma.dish.upsert({
-            where: { id: d.id },
-            create: {
-              id: d.id,
-              restaurantId: d.restaurant_id,
-              name: d.name,
-              vegType: d.veg_type,
-              jainFriendly: d.jain_friendly,
-              spiceLevel: d.spice_level,
-              allergens: d.allergens,
-              price: d.price,
-              prepMinutes: d.prep_minutes,
-              rating: d.rating,
-            },
-            update: {
-              restaurantId: d.restaurant_id,
-              name: d.name,
-              vegType: d.veg_type,
-              jainFriendly: d.jain_friendly,
-              spiceLevel: d.spice_level,
-              allergens: d.allergens,
-              price: d.price,
-              prepMinutes: d.prep_minutes,
-              rating: d.rating,
-            },
-          }),
-        ),
+    await prisma.$executeRaw(Prisma.sql`
+      INSERT INTO "Restaurant" (
+        "id", "name", "city", "cuisine", "description",
+        "lat", "lng", "rating", "openHours", "isOpen", "priceBand",
+        "createdAt", "updatedAt"
+      )
+      VALUES ${Prisma.join(restaurantValues)}
+      ON CONFLICT ("id") DO UPDATE SET
+        "name" = EXCLUDED."name",
+        "city" = EXCLUDED."city",
+        "cuisine" = EXCLUDED."cuisine",
+        "description" = EXCLUDED."description",
+        "lat" = EXCLUDED."lat",
+        "lng" = EXCLUDED."lng",
+        "rating" = EXCLUDED."rating",
+        "openHours" = EXCLUDED."openHours",
+        "isOpen" = EXCLUDED."isOpen",
+        "priceBand" = EXCLUDED."priceBand",
+        "updatedAt" = EXCLUDED."updatedAt"
+    `);
+
+    for (let i = 0; i < dishes.length; i += DISH_BATCH_SIZE) {
+      const batch = dishes.slice(i, i + DISH_BATCH_SIZE);
+      const dishValues = batch.map(
+        (d) => Prisma.sql`(
+          ${d.id},
+          ${d.restaurant_id},
+          ${d.name},
+          ${d.veg_type}::"VegType",
+          ${d.jain_friendly},
+          ${d.spice_level},
+          ${d.allergens}::text[],
+          ${d.price},
+          ${d.prep_minutes},
+          ${d.rating},
+          ${now},
+          ${now}
+        )`,
       );
+
+      await prisma.$executeRaw(Prisma.sql`
+        INSERT INTO "Dish" (
+          "id", "restaurantId", "name", "vegType", "jainFriendly",
+          "spiceLevel", "allergens", "price", "prepMinutes", "rating",
+          "createdAt", "updatedAt"
+        )
+        VALUES ${Prisma.join(dishValues)}
+        ON CONFLICT ("id") DO UPDATE SET
+          "restaurantId" = EXCLUDED."restaurantId",
+          "name" = EXCLUDED."name",
+          "vegType" = EXCLUDED."vegType",
+          "jainFriendly" = EXCLUDED."jainFriendly",
+          "spiceLevel" = EXCLUDED."spiceLevel",
+          "allergens" = EXCLUDED."allergens",
+          "price" = EXCLUDED."price",
+          "prepMinutes" = EXCLUDED."prepMinutes",
+          "rating" = EXCLUDED."rating",
+          "updatedAt" = EXCLUDED."updatedAt"
+      `);
     }
 
     const [restaurantCount, dishCount] = await Promise.all([
