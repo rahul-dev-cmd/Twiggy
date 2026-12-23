@@ -8,6 +8,15 @@ export const VegTypeSchema = z.enum(VEG_TYPES);
 export const AllergenSchema = z.enum(ALLERGENS);
 export const OrderStatusSchema = z.enum(ORDER_STATUSES);
 
+const AllergenListSchema = z.array(AllergenSchema).transform((items) => [...new Set(items)]);
+const BudgetSchema = z.number().int().positive().max(1_000_000);
+const NormalizedEmailSchema = z
+  .string()
+  .trim()
+  .email('Invalid email address')
+  .max(254)
+  .transform((value) => value.toLowerCase());
+
 /**
  * Resolves a city name to its fixed city-centre coordinates.
  * Rejects unknown cities via Zod validation.
@@ -54,3 +63,75 @@ export const HealthResponseSchema = z.object({
   timestamp: z.string().datetime(),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
+export const PublicUserSchema = z.object({
+  id: z.string(),
+  email: z.string().email(),
+  name: z.string(),
+  address: z.string(),
+  city: CitySchema,
+  lat: z.number().finite(),
+  lng: z.number().finite(),
+  diet: DietSchema,
+  allergens: z.array(AllergenSchema),
+  defaultBudget: z.number().int().positive().nullable(),
+  isEval: z.boolean(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type PublicUser = z.infer<typeof PublicUserSchema>;
+
+export const SignupSchema = z
+  .object({
+    email: NormalizedEmailSchema,
+    password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+    name: z.string().trim().min(1, 'Name is required').max(120),
+    address: z.string().trim().max(300).optional().default(''),
+    city: CitySchema,
+    diet: DietSchema.optional().default('veg'),
+    allergens: AllergenListSchema.optional().default([]),
+    defaultBudget: BudgetSchema.nullable().optional().default(null),
+  })
+  .strict();
+export type SignupInput = z.infer<typeof SignupSchema>;
+
+export const LoginSchema = z
+  .object({
+    email: NormalizedEmailSchema,
+    password: z.string().min(1, 'Password is required').max(128),
+  })
+  .strict();
+export type LoginInput = z.infer<typeof LoginSchema>;
+
+export const UpdateProfileSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    address: z.string().trim().max(300).optional(),
+    city: CitySchema.optional(),
+    diet: DietSchema.optional(),
+    allergens: AllergenListSchema.optional(),
+    defaultBudget: BudgetSchema.nullable().optional(),
+  })
+  .strict();
+export type UpdateProfileInput = z.infer<typeof UpdateProfileSchema>;
+
+export const EvalTokenRequestSchema = z
+  .object({
+    diet: DietSchema,
+    allergens: AllergenListSchema.optional().default([]),
+    city: CitySchema,
+    budget: BudgetSchema.nullable().optional().default(null),
+  })
+  .strict();
+export type EvalTokenRequest = z.infer<typeof EvalTokenRequestSchema>;
+
+export const AuthSuccessResponseSchema = z.object({
+  token: z.string().min(1),
+  user: PublicUserSchema,
+});
+export type AuthSuccessResponse = z.infer<typeof AuthSuccessResponseSchema>;
+
+export const EvalTokenResponseSchema = z.object({
+  token: z.string().min(1),
+});
+export type EvalTokenResponse = z.infer<typeof EvalTokenResponseSchema>;

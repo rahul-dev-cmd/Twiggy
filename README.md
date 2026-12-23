@@ -36,6 +36,35 @@ Monorepo (npm workspaces) for the Twiggy commerce API, MCP server, and Genie web
    curl http://localhost:4000/health
    ```
 
+## Auth, Profile, and Eval Token Endpoints
+
+| Method  | Path               | Auth                                                              | Description                                                                                   |
+| ------- | ------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `POST`  | `/api/auth/signup` | Public (rate limited: 10 / 15m)                                   | Create user (argon2 password hash), returns `201 { token, user }`                             |
+| `POST`  | `/api/auth/login`  | Public (rate limited: 15 / 15m)                                   | Log in, returns `200 { token, user }` (same `401` error for wrong email or password)          |
+| `POST`  | `/api/auth/logout` | `Bearer <token>`                                                  | Revokes the current bearer token (`204`)                                                      |
+| `GET`   | `/api/me`          | `Bearer <token>`                                                  | Returns the authenticated user's profile                                                      |
+| `PATCH` | `/api/me`          | `Bearer <token>`                                                  | Updates `name`, `address`, `city` (updates `lat`/`lng`), `diet`, `allergens`, `defaultBudget` |
+| `POST`  | `/api/eval/token`  | Public (rate limited: `EVAL_RATE_LIMIT_MAX` / 15m, default `300`) | Creates a fresh `isEval: true` user with city-centre `lat`/`lng` and returns `200 { token }`  |
+
+### Getting a test token for `/api/me` (and later `/mcp`)
+
+```bash
+curl -X POST http://localhost:4000/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+Response (`200 OK`):
+
+```json
+{ "token": "<opaque-bearer-token>" }
+```
+
+Use it as `Authorization: Bearer <token>`. Valid diets: `veg`, `jain`, `eggetarian`, `nonveg`. Valid allergens: `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`. Valid cities: `Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Pune`, `Chennai`. Eval tokens expire after `EVAL_TOKEN_TTL_HOURS` (default `72` hours).
+
+Only SHA-256 hashes of bearer tokens are stored in Postgres; `passwordHash` and token hashes are never returned or logged.
+
 ## Design Notes (Current Step)
 
 - **Eval users (`POST /api/eval/token`):** The brief's eval contract accepts only `{ diet, allergens, city, budget }`. When that endpoint is added, it will create a fresh `User` with a synthetic unique email, an unusable password hash, and a fixed city-centre `lat`/`lng` from `CITY_CENTERS` in `@twiggy/shared` (mean coordinates of the 20 seeded restaurants in each city). Unknown cities are rejected.
@@ -63,6 +92,9 @@ Monorepo (npm workspaces) for the Twiggy commerce API, MCP server, and Genie web
    - `NODE_ENV=production`
    - `DATABASE_URL=<your Neon Postgres connection string>`
    - `CORS_ORIGIN=https://<your-vercel-domain>.vercel.app`
+   - `TRUST_PROXY=1` (API sits behind Render's proxy so rate limiting sees each client IP; defaults to `1` in production)
+   - `EVAL_TOKEN_TTL_HOURS=72` (optional; defaults to `72`)
+   - `EVAL_RATE_LIMIT_MAX=300` (optional; max `POST /api/eval/token` requests per 15 min per IP; defaults to `300`)
 6. Run the seed once from Render Shell (or locally pointing at the Neon `DATABASE_URL`):
    ```bash
    npm run db:seed
