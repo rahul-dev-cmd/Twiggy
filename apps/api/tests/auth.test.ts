@@ -143,11 +143,22 @@ describe('auth, profile, and eval token', () => {
       .send({ diet: 'vegan' });
     expect(badDiet.status).toBe(400);
 
-    const protectedField = await request(app)
-      .patch('/api/me')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ isEval: true });
-    expect(protectedField.status).toBe(400);
+    const protectedPayloads = [
+      { id: 'other-user-id' },
+      { userId: 'other-user-id' },
+      { email: 'attacker@example.com' },
+      { passwordHash: 'injected-hash' },
+      { isEval: true },
+      { lat: 10 },
+      { lng: 70 },
+    ];
+    for (const payload of protectedPayloads) {
+      const protectedRes = await request(app)
+        .patch('/api/me')
+        .set('Authorization', `Bearer ${token}`)
+        .send(payload);
+      expect(protectedRes.status).toBe(400);
+    }
 
     const updateOk = await request(app)
       .patch('/api/me')

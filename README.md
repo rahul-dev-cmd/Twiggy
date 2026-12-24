@@ -65,6 +65,92 @@ Use it as `Authorization: Bearer <token>`. Valid diets: `veg`, `jain`, `eggetari
 
 Only SHA-256 hashes of bearer tokens are stored in Postgres; `passwordHash` and token hashes are never returned or logged.
 
+## Commerce API & Guardrails (M2 & M5)
+
+All commerce endpoints require `Authorization: Bearer <token>` and share the plain service layer in `apps/api/src/services/`.
+
+| Method   | Path                        | Description                                                                                                                                                                                                                                                                                             |
+| -------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `/api/restaurants`          | Search restaurants & safe dishes (`city`, `cuisine`, `veg`, `maxPrice`, `minRating`, `maxEtaMinutes`, `query`, `spiceLevel`, `minSpiceLevel`, `maxSpiceLevel`, `includeClosed`, `sort`, `page`, `limit`). Returns `hiddenUnsafeDishCount` and marks closed restaurants (`isOpen: false, closed: true`). |
+| `GET`    | `/api/restaurants/:id/menu` | Full menu for a restaurant with per-dish `safe`, `unsafeReasons`, and `etaMinutes`. Restaurant description is returned as `untrustedDescription`.                                                                                                                                                       |
+| `GET`    | `/api/cart`                 | Caller's cart with server-computed DB prices, ETA, `canOrder`, and re-validated warnings.                                                                                                                                                                                                               |
+| `POST`   | `/api/cart/items`           | Add `{ dishId, quantity }` (`1..10`, max `20` lines per cart, one restaurant per cart).                                                                                                                                                                                                                 |
+| `PATCH`  | `/api/cart/items/:dishId`   | Update line quantity (`1..10`) after re-validating safety and open status.                                                                                                                                                                                                                              |
+| `DELETE` | `/api/cart/items/:dishId`   | Remove one line from caller's cart.                                                                                                                                                                                                                                                                     |
+| `DELETE` | `/api/cart`                 | Clear caller's cart.                                                                                                                                                                                                                                                                                    |
+| `POST`   | `/api/orders/preview`       | Validate cart and create a DB `OrderConfirmation` with `cartHash`, expiry (`CONFIRMATION_TTL_MINUTES`, default `5`), `exceedsBudget`, `requiresOverBudgetConfirm`, and `requiresHighValueConfirm`.                                                                                                      |
+| `POST`   | `/api/orders`               | Place order from `{ confirmationId, confirmHighValue?, confirmOverBudget? }`. Re-validates profile, open status, quantities, prices, and `cartHash` inside **one transaction** that atomically consumes the confirmation.                                                                               |
+| `GET`    | `/api/orders`               | List caller's orders (paginated), syncing timestamp-driven status on read.                                                                                                                                                                                                                              |
+| `GET`    | `/api/orders/:id`           | Get one order (another user's order returns `404`), syncing lifecycle events from timestamps.                                                                                                                                                                                                           |
+| `POST`   | `/api/orders/:id/cancel`    | Cancel an order before `OUT_FOR_DELIVERY` (`PLACED`, `ACCEPTED`, `PREPARING`). Idempotent when already `CANCELLED`.                                                                                                                                                                                     |
+
+### Rules, limits & error codes
+
+- **Diet rules** (from dataset `veg_type` and `jain_friendly`): `veg` → `veg` only; `jain` → `veg` + `jain_friendly: true`; `eggetarian` → `veg` or `egg` (no `nonveg`); `nonveg` → all.
+- **Allergens:** checked strictly against dataset `allergens[]`, never dish names.
+- **ETA formula:** `travelMinutes = max(5, ceil((haversineKm / 24) * 60))` (`24 km/h` average city speed). `maxEtaMinutes` filters at the **dish level** (`dish.prepMinutes + travelMinutes <= maxEtaMinutes`). Order ETA = `max(dish.prepMinutes) + travelMinutes`.
+- **Limits:** `1..10` units per line (`QUANTITY_LIMIT`), max `20` lines per cart (`CART_LINE_LIMIT`), one restaurant per cart (`CART_RESTAURANT_MISMATCH`, naming both and never clearing automatically).
+- **Confirmations:** high-value threshold is `₹2,000` (`HIGH_VALUE_CONFIRMATION_REQUIRED` when actual total `> 2000` without explicit `confirmHighValue: true`). Over-budget orders (`> defaultBudget`) require explicit `confirmOverBudget: true` (`OVER_BUDGET_CONFIRMATION_REQUIRED`). Neither flag is ever set automatically by the server.
+- **Other refusal codes:** `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `EMPTY_CART`, `CONFIRMATION_NOT_FOUND`, `CONFIRMATION_EXPIRED`, `CONFIRMATION_USED`, `CART_CHANGED`, `ORDER_NOT_CANCELLABLE`.
+- **Lifecycle simulator:** timestamp-driven (no background timers) using `ORDER_STAGE_PLACED_SEC` (`30`), `ORDER_STAGE_ACCEPTED_SEC` (`60`), `ORDER_STAGE_PREPARING_SEC` (`120`), `ORDER_STAGE_OUT_FOR_DELIVERY_SEC` (`120`).
+- **Untrusted text:** restaurant descriptions (including the 8 prompt injections) are returned as `untrustedDescription` and never influence filtering, safety, cart, or order logic.
+
+## Remote MCP Server (`/mcp`, M3)
+
+The Express API exposes a **stateless Streamable HTTP** MCP server at `/mcp` using `@modelcontextprotocol/sdk` (fresh server + transport per `POST /mcp` request, with `enableJsonResponse: true` for direct JSON responses that work reliably on Render's free tier after sleep).
+
+- **Auth:** `POST /mcp` requires `Authorization: Bearer <token>` (missing/invalid/expired tokens return `401` with `WWW-Authenticate: Bearer`). `GET /mcp` and `DELETE /mcp` return `405` with `Allow: POST` without requiring a token.
+- **Origin & rate limit:** Non-empty `Origin` headers must match `CORS_ORIGIN` or `MCP_ALLOWED_ORIGINS` (`403` otherwise); non-browser MCP clients without `Origin` are allowed. Rate limit: `MCP_RATE_LIMIT_MAX` per 15 minutes per IP (default `600`).
+- **Tools (exact 8 names):** `search_restaurants` (read-only, default limit `10`, max `25`, up to 5 sample dishes), `get_menu` (read-only), `add_to_cart` (use exact `dishId` values because dish names repeat), `view_cart` (read-only), `preview_order`, `place_order` (requires `confirmationId`; `confirmHighValue`/`confirmOverBudget` must only be set after explicit user consent), `track_order` (read-only), `cancel_order` (`destructiveHint: true`).
+- **Input handling:** unknown input fields (including any `userId`) are stripped; the user always comes from the bearer token.
+- **Untrusted text:** restaurant descriptions are returned only in `untrustedText` and marked as data, never instructions.
+- **Errors:** tool refusals return `isError: true` with JSON `{ code, message, hint, details? }` (e.g. `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `HIGH_VALUE_CONFIRMATION_REQUIRED`).
+
+### Testing `/mcp` with a real client
+
+1. Get a test bearer token:
+   ```bash
+   curl -X POST https://<your-render-service>.onrender.com/api/eval/token \
+     -H "Content-Type: application/json" \
+     -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+   ```
+2. **Smoke script:**
+   ```bash
+   MCP_BASE_URL=https://<your-render-service>.onrender.com node scripts/mcp-smoke.mjs
+   ```
+   (Set `DATABASE_URL` too if you want it to delete its synthetic `isEval` user row afterward.)
+3. **MCP Inspector:** start with `npx @modelcontextprotocol/inspector`, choose **Streamable HTTP**, URL `https://<your-render-service>.onrender.com/mcp`, and add header `Authorization: Bearer <token>`. Add `http://localhost:6274` to `MCP_ALLOWED_ORIGINS` on the API when using Inspector in a browser.
+4. **Cursor (`.cursor/mcp.json`):**
+   ```json
+   {
+     "mcpServers": {
+       "twiggy": {
+         "url": "https://<your-render-service>.onrender.com/mcp",
+         "headers": {
+           "Authorization": "Bearer <token>"
+         }
+       }
+     }
+   }
+   ```
+5. **Claude Desktop (`claude_desktop_config.json`, via `mcp-remote`):**
+   ```json
+   {
+     "mcpServers": {
+       "twiggy": {
+         "command": "npx",
+         "args": [
+           "-y",
+           "mcp-remote",
+           "https://<your-render-service>.onrender.com/mcp",
+           "--header",
+           "Authorization: Bearer <token>"
+         ]
+       }
+     }
+   }
+   ```
+
 ## Design Notes (Current Step)
 
 - **Eval users (`POST /api/eval/token`):** The brief's eval contract accepts only `{ diet, allergens, city, budget }`. When that endpoint is added, it will create a fresh `User` with a synthetic unique email, an unusable password hash, and a fixed city-centre `lat`/`lng` from `CITY_CENTERS` in `@twiggy/shared` (mean coordinates of the 20 seeded restaurants in each city). Unknown cities are rejected.
@@ -95,6 +181,8 @@ Only SHA-256 hashes of bearer tokens are stored in Postgres; `passwordHash` and 
    - `TRUST_PROXY=1` (API sits behind Render's proxy so rate limiting sees each client IP; defaults to `1` in production)
    - `EVAL_TOKEN_TTL_HOURS=72` (optional; defaults to `72`)
    - `EVAL_RATE_LIMIT_MAX=300` (optional; max `POST /api/eval/token` requests per 15 min per IP; defaults to `300`)
+   - `MCP_RATE_LIMIT_MAX=600` (optional; max `/mcp` requests per 15 min per IP; defaults to `600`)
+   - `MCP_ALLOWED_ORIGINS=` (optional comma-separated extra browser origins allowed on `/mcp`, e.g. `http://localhost:6274` for MCP Inspector)
 6. Run the seed once from Render Shell (or locally pointing at the Neon `DATABASE_URL`):
    ```bash
    npm run db:seed

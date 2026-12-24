@@ -45,3 +45,20 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 /** Orders whose actual total exceeds this amount require a second user confirmation. */
 export const HIGH_VALUE_THRESHOLD_INR = 2000;
+
+/** Cart quantity limits enforced in services on every write and again inside placeOrder. */
+export const MIN_ITEM_QUANTITY = 1;
+export const MAX_ITEM_QUANTITY = 10;
+export const MAX_CART_LINES = 20;
+
+/**
+ * ETA constants using haversine distance:
+ *   travelMinutes = max(MIN_TRAVEL_MINUTES, ceil((distanceKm / DELIVERY_SPEED_KMH) * 60))
+ * At 24 km/h (2.5 min/km average city delivery speed), 4 km takes 10 minutes.
+ */
+export const EARTH_RADIUS_KM = 6371;
+export const DELIVERY_SPEED_KMH = 24;
+export const MIN_TRAVEL_MINUTES = 5;
+
+export const RESTAURANT_SORTS = ['rating', 'eta', 'price', 'name'] as const;
+export type RestaurantSort = (typeof RESTAURANT_SORTS)[number];

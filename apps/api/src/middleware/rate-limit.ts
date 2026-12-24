@@ -8,12 +8,14 @@ export interface RateLimitConfig {
   loginMax?: number;
   signupMax?: number;
   evalTokenMax?: number;
+  mcpMax?: number;
 }
 
 export interface ApiRateLimiters {
   loginLimiter: RequestHandler;
   signupLimiter: RequestHandler;
   evalTokenLimiter: RequestHandler;
+  mcpLimiter: RequestHandler;
 }
 
 function buildLimiter(windowMs: number, max: number, message: string): RequestHandler {
@@ -46,6 +48,11 @@ export function createRateLimiters(config: RateLimitConfig = {}): ApiRateLimiter
       windowMs,
       config.evalTokenMax ?? 300,
       'Too many eval token requests. Please try again later.',
+    ),
+    mcpLimiter: buildLimiter(
+      windowMs,
+      config.mcpMax ?? 600,
+      'Too many MCP requests. Please try again later.',
     ),
   };
 }

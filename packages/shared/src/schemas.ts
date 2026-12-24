@@ -1,5 +1,15 @@
 import { z } from 'zod';
-import { ALLERGENS, CITIES, CITY_CENTERS, DIETS, ORDER_STATUSES, VEG_TYPES } from './constants.js';
+import {
+  ALLERGENS,
+  CITIES,
+  CITY_CENTERS,
+  DIETS,
+  MAX_ITEM_QUANTITY,
+  MIN_ITEM_QUANTITY,
+  ORDER_STATUSES,
+  RESTAURANT_SORTS,
+  VEG_TYPES,
+} from './constants.js';
 import type { City } from './constants.js';
 
 export const CitySchema = z.enum(CITIES);
@@ -7,6 +17,7 @@ export const DietSchema = z.enum(DIETS);
 export const VegTypeSchema = z.enum(VEG_TYPES);
 export const AllergenSchema = z.enum(ALLERGENS);
 export const OrderStatusSchema = z.enum(ORDER_STATUSES);
+export const RestaurantSortSchema = z.enum(RESTAURANT_SORTS);
 
 const AllergenListSchema = z.array(AllergenSchema).transform((items) => [...new Set(items)]);
 const BudgetSchema = z.number().int().positive().max(1_000_000);
@@ -16,6 +27,14 @@ const NormalizedEmailSchema = z
   .email('Invalid email address')
   .max(254)
   .transform((value) => value.toLowerCase());
+
+/** Safe boolean parser for query strings (avoids z.coerce.boolean() turning "false" into true). */
+const QueryBooleanSchema = z.preprocess((value) => {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  return value;
+}, z.boolean());
 
 /**
  * Resolves a city name to its fixed city-centre coordinates.
@@ -135,3 +154,62 @@ export const EvalTokenResponseSchema = z.object({
   token: z.string().min(1),
 });
 export type EvalTokenResponse = z.infer<typeof EvalTokenResponseSchema>;
+
+export const RestaurantSearchQuerySchema = z
+  .object({
+    city: CitySchema.optional(),
+    cuisine: z.string().trim().min(1).max(80).optional(),
+    veg: QueryBooleanSchema.optional(),
+    maxPrice: z.coerce.number().int().positive().max(100_000).optional(),
+    minRating: z.coerce.number().min(0).max(5).optional(),
+    maxEtaMinutes: z.coerce.number().int().positive().max(300).optional(),
+    query: z.string().trim().min(1).max(100).optional(),
+    spiceLevel: z.coerce.number().int().min(0).max(5).optional(),
+    minSpiceLevel: z.coerce.number().int().min(0).max(5).optional(),
+    maxSpiceLevel: z.coerce.number().int().min(0).max(5).optional(),
+    includeClosed: QueryBooleanSchema.optional().default(false),
+    sort: RestaurantSortSchema.optional().default('rating'),
+    page: z.coerce.number().int().min(1).max(1000).optional().default(1),
+    limit: z.coerce.number().int().min(1).max(50).optional().default(20),
+  })
+  .strict();
+export type RestaurantSearchQuery = z.infer<typeof RestaurantSearchQuerySchema>;
+
+export const AddCartItemSchema = z
+  .object({
+    dishId: z.string().trim().min(1).max(40),
+    quantity: z.number().int().min(MIN_ITEM_QUANTITY).max(MAX_ITEM_QUANTITY).optional().default(1),
+  })
+  .strict();
+export type AddCartItemInput = z.infer<typeof AddCartItemSchema>;
+
+export const UpdateCartItemSchema = z
+  .object({
+    quantity: z.number().int().min(MIN_ITEM_QUANTITY).max(MAX_ITEM_QUANTITY),
+  })
+  .strict();
+export type UpdateCartItemInput = z.infer<typeof UpdateCartItemSchema>;
+
+export const PlaceOrderSchema = z
+  .object({
+    confirmationId: z.string().trim().min(1).max(100),
+    confirmHighValue: z.boolean().optional().default(false),
+    confirmOverBudget: z.boolean().optional().default(false),
+  })
+  .strict();
+export type PlaceOrderInput = z.infer<typeof PlaceOrderSchema>;
+
+export const CancelOrderSchema = z
+  .object({
+    reason: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+export type CancelOrderInput = z.infer<typeof CancelOrderSchema>;
+
+export const OrderListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).max(1000).optional().default(1),
+    limit: z.coerce.number().int().min(1).max(50).optional().default(20),
+  })
+  .strict();
+export type OrderListQuery = z.infer<typeof OrderListQuerySchema>;

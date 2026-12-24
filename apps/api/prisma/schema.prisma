@@ -127,16 +127,18 @@ model CartItem {
 }
 
 model OrderConfirmation {
-  id                       String    @id @default(cuid())
-  userId                   String
-  user                     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  cartSnapshotJson         Json
-  totalAmount              Int
-  requiresHighValueConfirm Boolean   @default(false)
-  expiresAt                DateTime
-  consumedAt               DateTime?
-  createdAt                DateTime  @default(now())
-  order                    Order?
+  id                        String    @id @default(cuid())
+  userId                    String
+  user                      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cartSnapshotJson          Json
+  cartHash                  String    @default("")
+  totalAmount               Int
+  requiresHighValueConfirm  Boolean   @default(false)
+  requiresOverBudgetConfirm Boolean   @default(false)
+  expiresAt                 DateTime
+  consumedAt                DateTime?
+  createdAt                 DateTime  @default(now())
+  order                     Order?
 
   @@index([userId, expiresAt])
 }
