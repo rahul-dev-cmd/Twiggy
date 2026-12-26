@@ -15,6 +15,7 @@
     "db:seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.149",
     "@ai-sdk/groq": "^4.0.102",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@openrouter/ai-sdk-provider": "^3.1.0",

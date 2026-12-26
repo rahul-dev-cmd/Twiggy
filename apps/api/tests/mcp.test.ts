@@ -284,9 +284,56 @@ describe('MCP server (/mcp)', () => {
     });
     expect(menu.isError).not.toBe(true);
     const menuData = menu.structuredContent as {
-      dishes: Array<{ id: string; safe: boolean }>;
+      totalDishCount: number;
+      dishes: Array<
+        Record<string, unknown> & {
+          id: string;
+          safe: boolean;
+          price: number;
+          spiceLevel: number;
+          name: string;
+        }
+      >;
     };
+    expect(menuData.totalDishCount).toBe(25);
+    expect(menuData.dishes).toHaveLength(25);
+    expect(Object.keys(menuData.dishes[0]!).sort()).toEqual([
+      'etaMinutes',
+      'id',
+      'name',
+      'price',
+      'safe',
+      'spiceLevel',
+      'vegType',
+    ]);
     const safeDish = menuData.dishes.find((d) => d.safe)!;
+
+    // Optional get_menu filters reduce payload size while preserving totalDishCount.
+    const priceCap = safeDish.price;
+    const spiceCap = safeDish.spiceLevel;
+    const queryToken = safeDish.name.split(/\s+/)[0]!;
+    const filteredMenu = await alice.callTool({
+      name: 'get_menu',
+      arguments: {
+        restaurantId,
+        maxPrice: priceCap,
+        maxSpice: spiceCap,
+        query: queryToken.toLowerCase(),
+      },
+    });
+    expect(filteredMenu.isError).not.toBe(true);
+    const filteredData = filteredMenu.structuredContent as {
+      totalDishCount: number;
+      dishes: Array<{ id: string; name: string; price: number; spiceLevel: number }>;
+    };
+    expect(filteredData.totalDishCount).toBe(25);
+    expect(filteredData.dishes.length).toBeGreaterThan(0);
+    expect(filteredData.dishes.some((d) => d.id === safeDish.id)).toBe(true);
+    for (const d of filteredData.dishes) {
+      expect(d.price).toBeLessThanOrEqual(priceCap);
+      expect(d.spiceLevel).toBeLessThanOrEqual(spiceCap);
+      expect(d.name.toLowerCase()).toContain(queryToken.toLowerCase());
+    }
 
     // add_to_cart ignores injected userId and adds to Alice's cart only.
     const add = await alice.callTool({
@@ -620,5 +667,86 @@ describe('MCP server (/mcp)', () => {
 
     // User B from the same 127.0.0.1 IP still has their own bucket.
     expect((await callList(tokenB)).status).toBe(200);
+  });
+
+  it('treats empty strings, whitespace, and null as omitted on every optional MCP input', async () => {
+    const { baseUrl, commerceDb } = await startTestServer();
+    const token = await getEvalToken(baseUrl, {
+      diet: 'veg',
+      allergens: [],
+      city: 'Bengaluru',
+      budget: 2000,
+    });
+    const client = await connectMcpClient(baseUrl, token);
+
+    // Verify optional string schemas do not emit minLength so strict providers accept "".
+    const { tools } = await client.listTools();
+    const searchSchema = tools.find((t) => t.name === 'search_restaurants')!.inputSchema as {
+      properties: Record<string, { minLength?: number }>;
+    };
+    expect(searchSchema.properties.cuisine?.minLength).toBeUndefined();
+    expect(searchSchema.properties.query?.minLength).toBeUndefined();
+    const menuSchema = tools.find((t) => t.name === 'get_menu')!.inputSchema as {
+      properties: Record<string, { minLength?: number }>;
+    };
+    expect(menuSchema.properties.query?.minLength).toBeUndefined();
+
+    const search = await client.callTool({
+      name: 'search_restaurants',
+      arguments: {
+        city: '',
+        cuisine: '',
+        veg: null,
+        maxPrice: '',
+        minRating: null,
+        maxEtaMinutes: '',
+        query: null,
+        spiceLevel: '',
+        minSpiceLevel: null,
+        maxSpiceLevel: null,
+        includeClosed: null,
+        sort: '',
+        page: null,
+        limit: '',
+      },
+    });
+    expect(search.isError).not.toBe(true);
+    expect((search.structuredContent as { city: string }).city).toBe('Bengaluru');
+
+    const menu = await client.callTool({
+      name: 'get_menu',
+      arguments: { restaurantId: 'R001', maxPrice: '', query: '   ', maxSpice: null },
+    });
+    expect(menu.isError).not.toBe(true);
+    expect((menu.structuredContent as { totalDishCount: number }).totalDishCount).toBe(25);
+
+    const safeDish = commerceDb
+      .getAllDishes()
+      .find((d) => d.restaurantId === 'R001' && d.vegType === 'veg')!;
+    const added = await client.callTool({
+      name: 'add_to_cart',
+      arguments: { dishId: safeDish.id, quantity: null, mode: '' },
+    });
+    expect(added.isError).not.toBe(true);
+    expect(
+      (added.structuredContent as { items: Array<{ quantity: number }> }).items[0]?.quantity,
+    ).toBe(1);
+
+    const preview = await client.callTool({ name: 'preview_order', arguments: {} });
+    const confirmationId = (preview.structuredContent as { confirmationId: string }).confirmationId;
+
+    const placed = await client.callTool({
+      name: 'place_order',
+      arguments: { confirmationId, confirmHighValue: null, confirmOverBudget: '' },
+    });
+    expect(placed.isError).not.toBe(true);
+    const orderId = (placed.structuredContent as { id: string }).id;
+
+    const cancelled = await client.callTool({
+      name: 'cancel_order',
+      arguments: { orderId, reason: '   ' },
+    });
+    expect(cancelled.isError).not.toBe(true);
+    expect((cancelled.structuredContent as { status: string }).status).toBe('CANCELLED');
   });
 });

@@ -172,6 +172,12 @@ export interface CommerceStore {
   findDishWithRestaurantById(dishId: string): Promise<DishWithRestaurantRow | null>;
   findCartByUserId(userId: string): Promise<CartWithDetailsRow | null>;
   clearCart(userId: string): Promise<void>;
+  findActiveConfirmationByUserAndHash(
+    userId: string,
+    cartHash: string,
+    totalAmount: number,
+    now: Date,
+  ): Promise<ConfirmationRow | null>;
   createConfirmation(data: CreateConfirmationData): Promise<ConfirmationRow>;
   listOrdersForUser(
     userId: string,

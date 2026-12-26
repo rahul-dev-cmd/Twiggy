@@ -310,11 +310,35 @@ describe('commerce API and guardrails (M2 & M5)', () => {
     expect(missing.status).toBe(404);
     expect(missing.body.code).toBe('CONFIRMATION_NOT_FOUND');
 
-    // Preview then wrong user.
+    // Preview then idempotent repeat preview returns the exact same confirmationId & expiresAt.
     const preview1 = await request(app)
       .post('/api/orders/preview')
       .set('Authorization', `Bearer ${alice.token}`);
     expect(preview1.status).toBe(200);
+    currentTime = new Date(currentTime.getTime() + 30_000);
+    const preview1Repeat = await request(app)
+      .post('/api/orders/preview')
+      .set('Authorization', `Bearer ${alice.token}`);
+    expect(preview1Repeat.status).toBe(200);
+    expect(preview1Repeat.body.confirmationId).toBe(preview1.body.confirmationId);
+    expect(preview1Repeat.body.expiresAt).toBe(preview1.body.expiresAt);
+
+    // Changing budget so requiresOverBudgetConfirm flips produces a fresh confirmationId.
+    await request(app)
+      .patch('/api/me')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ defaultBudget: 100 });
+    const previewBudgetFlip = await request(app)
+      .post('/api/orders/preview')
+      .set('Authorization', `Bearer ${alice.token}`);
+    expect(previewBudgetFlip.status).toBe(200);
+    expect(previewBudgetFlip.body.confirmationId).not.toBe(preview1.body.confirmationId);
+    await request(app)
+      .patch('/api/me')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ defaultBudget: 5000 });
+
+    // Wrong user cannot use Alice's confirmationId.
     const wrongUser = await request(app)
       .post('/api/orders')
       .set('Authorization', `Bearer ${bob.token}`)

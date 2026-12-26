@@ -74,14 +74,18 @@ export function createTwiggyMcpServer(deps: TwiggyMcpDeps): McpServer {
   server.registerTool(
     'get_menu',
     {
-      description: `Retrieve the full menu for a restaurant with per-dish ETA, allergen list, safe flag, and unsafeReasons for the authenticated user. Use returned dishId values with add_to_cart. ${UNTRUSTED_DATA_DISCLAIMER}`,
+      description: `Retrieve a compact menu for a restaurant (id, name, price, spiceLevel, vegType, safe, etaMinutes per dish). Supports optional maxPrice, query, and maxSpice filters so you can fetch only a few matching dishes. Use returned dishId values with add_to_cart. ${UNTRUSTED_DATA_DISCLAIMER}`,
       inputSchema: GetMenuInputShape,
       outputSchema: GetMenuOutputShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     },
     async (args) => {
       try {
-        const menu = await catalogService.getRestaurantMenu(user, args.restaurantId);
+        const menu = await catalogService.getRestaurantMenu(user, args.restaurantId, {
+          maxPrice: args.maxPrice,
+          query: args.query,
+          maxSpice: args.maxSpice,
+        });
         const { structuredContent, summary } = mapMenuResult(menu);
         return {
           content: [{ type: 'text', text: summary }],

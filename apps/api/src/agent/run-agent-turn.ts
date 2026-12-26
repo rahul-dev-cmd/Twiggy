@@ -13,7 +13,7 @@ import {
   type AgentConversationStateRef,
   type McpClientLike,
 } from './mcp-tools.js';
-import { extractOpenRouterCostUsd } from './model.js';
+import { extractOpenRouterCostUsd, resolveTurnCostUsd, type AgentTokenPricing } from './model.js';
 import { buildSystemPrompt } from './system-prompt.js';
 import type {
   AgentEvent,
@@ -26,6 +26,8 @@ import type {
 
 const MAX_STORED_MESSAGES = 40;
 const MAX_RATE_LIMIT_RETRY_AFTER_MS = 30_000;
+export const EMPTY_REPLY_FALLBACK =
+  "I couldn't finish that request. Could you rephrase or narrow it down?";
 
 export interface RunAgentTurnParams {
   conversationStore: ConversationStore;
@@ -38,6 +40,7 @@ export interface RunAgentTurnParams {
   confirmAction?: ConfirmAction;
   maxSteps: number;
   abortSignal?: AbortSignal;
+  pricing?: AgentTokenPricing;
   now?: () => Date;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   onEvent?: (event: AgentEvent) => void;
@@ -305,11 +308,18 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
 
     const streamResult = streamText({
       model: wrapModelWithRateLimitRetry(params.model, params.sleep),
-      system: buildSystemPrompt(params.user),
+      system: buildSystemPrompt(params.user, {
+        pending: stateRef.pending,
+        lastCartMutationAt: stateRef.lastCartMutationAt,
+        now: turnStartedAt,
+      }),
       messages,
       tools,
       maxRetries: 0,
       stopWhen: stepCountIs(params.maxSteps),
+      // Reserve the final allowed step for text only so the model must write an answer.
+      prepareStep: ({ stepNumber }) =>
+        stepNumber >= params.maxSteps - 1 ? { toolChoice: 'none' } : undefined,
       abortSignal: params.abortSignal,
       // Suppress AI SDK's default console.error dump so raw provider errors never print secrets.
       onError: () => {},
@@ -366,6 +376,11 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
       }
     }
 
+    if (reply.trim().length === 0) {
+      reply = EMPTY_REPLY_FALLBACK;
+      emit({ type: 'text-delta', text: EMPTY_REPLY_FALLBACK });
+    }
+
     const totalUsage = await streamResult.totalUsage;
     const providerMetadata = await streamResult.providerMetadata;
 
@@ -373,7 +388,12 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
     const outputTokens =
       typeof totalUsage?.outputTokens === 'number' ? totalUsage.outputTokens : null;
     const totalTokens = typeof totalUsage?.totalTokens === 'number' ? totalUsage.totalTokens : null;
-    const costUsd = extractOpenRouterCostUsd(providerMetadata);
+    const { costUsd, costEstimated } = resolveTurnCostUsd(
+      extractOpenRouterCostUsd(providerMetadata),
+      inputTokens,
+      outputTokens,
+      params.pricing,
+    );
     const latencyMs = now().getTime() - turnStartedAt.getTime();
 
     const updatedMessages: StoredChatMessage[] = [
@@ -407,6 +427,7 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
         outputTokens,
         totalTokens,
         costUsd,
+        costEstimated,
         latencyMs,
       },
     };

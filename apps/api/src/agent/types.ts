@@ -36,6 +36,7 @@ export interface AgentTurnUsage {
   outputTokens: number | null;
   totalTokens: number | null;
   costUsd: number | null;
+  costEstimated: boolean;
   latencyMs: number;
 }
 

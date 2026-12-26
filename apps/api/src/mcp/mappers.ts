@@ -57,11 +57,20 @@ export function mapMenuResult(menu: RestaurantMenuDto) {
       distanceKm: menu.restaurant.distanceKm,
       travelMinutes: menu.restaurant.travelMinutes,
     },
-    dishes: menu.dishes,
+    totalDishCount: menu.totalDishCount,
+    dishes: menu.dishes.map((d) => ({
+      id: d.id,
+      name: d.name,
+      price: d.price,
+      spiceLevel: d.spiceLevel,
+      vegType: d.vegType,
+      safe: d.safe,
+      etaMinutes: d.etaMinutes,
+    })),
   };
 
   const statusText = menu.restaurant.isOpen ? 'open' : 'CLOSED';
-  const summary = `${menu.restaurant.name} (${menu.restaurant.id}, ${statusText}): ${menu.dishes.length} dishes (${safeCount} safe for this user). Use exact dishId values with add_to_cart.`;
+  const summary = `${menu.restaurant.name} (${menu.restaurant.id}, ${statusText}): showing ${menu.dishes.length} of ${menu.totalDishCount} dishes (${safeCount} safe for this user). Use exact dishId values with add_to_cart.`;
 
   return { structuredContent, summary };
 }

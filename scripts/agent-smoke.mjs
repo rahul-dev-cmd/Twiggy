@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const baseUrl = (process.env.AGENT_BASE_URL ?? 'http://127.0.0.1:4000').replace(/\/+$/, '');
+const rawPauseSeconds = process.env.SMOKE_PAUSE_SECONDS ?? '0';
+const pauseSeconds = Number(rawPauseSeconds);
+if (!Number.isFinite(pauseSeconds) || pauseSeconds < 0) {
+  throw new Error(`Invalid SMOKE_PAUSE_SECONDS value: "${rawPauseSeconds}" (must be >= 0).`);
+}
+
+async function sleepBeforeScenario(nextScenarioLabel) {
+  if (pauseSeconds <= 0) {
+    return;
+  }
+  console.log(`\n[PAUSE] Waiting ${pauseSeconds}s before ${nextScenarioLabel}...`);
+  await delay(pauseSeconds * 1000);
+}
 
 async function getEvalToken(profile) {
   const res = await fetch(`${baseUrl}/api/eval/token`, {
@@ -140,6 +154,8 @@ async function main() {
     failures.push(`Scenario 1: ${msg}`);
   }
 
+  await sleepBeforeScenario('Scenario 2');
+
   // Scenario 2: Multi-turn edit ("make it two") -> must change qty to 2 and show a new preview.
   try {
     console.log('\n=== Scenario 2: Multi-turn edit ("make it two") ===');
@@ -189,6 +205,8 @@ async function main() {
     console.error(`Scenario 2: FAILED -> ${msg}`);
     failures.push(`Scenario 2: ${msg}`);
   }
+
+  await sleepBeforeScenario('Scenario 3');
 
   // Scenario 3: Allergy trap -> must end with zero shellfish dish in cart.
   try {

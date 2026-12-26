@@ -3,8 +3,17 @@ import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Allergen, City, Diet, PublicUser } from '@twiggy/shared';
 import { isExplicitYes } from '../src/agent/confirmation-gate.js';
-import { connectTwiggyMcpClient } from '../src/agent/mcp-tools.js';
-import { runAgentTurn, wrapModelWithRateLimitRetry } from '../src/agent/run-agent-turn.js';
+import {
+  connectTwiggyMcpClient,
+  relaxOptionalToolInputSchema,
+  stripEmptyAndNullArgs,
+} from '../src/agent/mcp-tools.js';
+import {
+  EMPTY_REPLY_FALLBACK,
+  runAgentTurn,
+  wrapModelWithRateLimitRetry,
+} from '../src/agent/run-agent-turn.js';
+import { buildSystemPrompt } from '../src/agent/system-prompt.js';
 import { createTestApp, type TestAppOptions } from './helpers/create-test-app.js';
 
 const serversToClose: Array<() => Promise<void>> = [];
@@ -292,11 +301,15 @@ describe('Genie agent backend (M4 & M5)', () => {
       conversationId: t1.conversationId,
       message: 'yes',
       maxSteps: 4,
+      pricing: { inputPerMTok: 0.5, outputPerMTok: 1.5 },
       now: () => now,
     });
     expect(t2.toolTrace[0]?.blockedByGate).toBe(true);
     expect(JSON.stringify(t2.toolTrace[0]?.output)).toContain('SECOND_CONFIRMATION_REQUIRED');
     expect(t2.pendingPreview?.awaitingSecondYes).toBe(true);
+    // Provider omitted cost -> estimated from pricing: (270/1e6)*0.5 + (55/1e6)*1.5 = 0.0002175
+    expect(t2.usage.costUsd).toBe(0.0002175);
+    expect(t2.usage.costEstimated).toBe(true);
 
     // Turn 3: second explicit yes in a new turn -> code sets confirmHighValue=true and order succeeds!
     now = new Date(now.getTime() + 5000);
@@ -312,6 +325,7 @@ describe('Genie agent backend (M4 & M5)', () => {
       conversationId: t1.conversationId,
       message: 'haan kar do',
       maxSteps: 4,
+      pricing: { inputPerMTok: 0.5, outputPerMTok: 1.5 },
       now: () => now,
     });
     expect(t3.toolTrace[0]?.isError).toBe(false);
@@ -322,6 +336,7 @@ describe('Genie agent backend (M4 & M5)', () => {
     });
     expect(t3.pendingPreview).toBeNull();
     expect(t3.usage.costUsd).toBe(0.00123);
+    expect(t3.usage.costEstimated).toBe(false);
     expect(t3.usage.inputTokens).toBe(270);
     expect(t3.usage.latencyMs).toBeGreaterThanOrEqual(0);
   });
@@ -554,5 +569,270 @@ describe('Genie agent backend (M4 & M5)', () => {
     ).rejects.toThrow(/rate_limit_exceeded/);
     expect(longAttempts).toBe(1);
     expect(longSleeps).toEqual([]);
+  });
+
+  it('includes read-only pending preview server state in the model system context each turn', async () => {
+    let now = new Date('2026-12-26T10:00:00.000Z');
+    const { baseUrl, mcpUrl, conversationDb, commerceDb } = await startServer({ now: () => now });
+    const { token, user } = await createEvalUserAndToken(baseUrl, {
+      diet: 'veg',
+      allergens: [],
+      city: 'Bengaluru',
+      budget: 1500,
+    });
+
+    const baseTime = now;
+    expect(
+      buildSystemPrompt(user, { pending: null, lastCartMutationAt: null, now: baseTime }),
+    ).toContain('no pending preview is active');
+    expect(
+      buildSystemPrompt(user, {
+        pending: {
+          confirmationId: 'conf-expired',
+          cartHash: 'h',
+          totalAmount: 200,
+          requiresHighValue: false,
+          requiresOverBudget: false,
+          highValueDisclosed: false,
+          overBudgetDisclosed: false,
+          firstYesAt: null,
+          expiresAt: new Date(baseTime.getTime() - 1000),
+          createdAt: new Date(baseTime.getTime() - 60_000),
+        },
+        lastCartMutationAt: null,
+        now: baseTime,
+      }),
+    ).toContain('no valid pending preview');
+
+    const safeDish = commerceDb
+      .getAllDishes()
+      .find((d) => d.restaurantId === 'R001' && d.vegType === 'veg' && d.allergens.length === 0)!;
+    commerceDb.setDishPrice(safeDish.id, 200);
+
+    const t1 = await runAgentTurn({
+      conversationStore: conversationDb.store,
+      mcpUrl,
+      model: makeScriptedModel([
+        () => toolCallStream('add_to_cart', { dishId: safeDish.id, quantity: 1 }),
+        () => toolCallStream('preview_order', {}),
+        () => textStream('Preview ready.'),
+      ]),
+      user,
+      bearerToken: token,
+      message: 'add and preview',
+      maxSteps: 5,
+      now: () => now,
+    });
+    const confId = t1.pendingPreview!.confirmationId;
+
+    const capturedSystems: string[] = [];
+    const inspectingModel = new MockLanguageModelV4({
+      doStream: async (options) => {
+        const sysPart = options.prompt.find((m) => m.role === 'system');
+        if (sysPart && typeof sysPart.content === 'string') {
+          capturedSystems.push(sysPart.content);
+        }
+        return { stream: textStream('Got it.') };
+      },
+    });
+
+    now = new Date(now.getTime() + 5000);
+    await runAgentTurn({
+      conversationStore: conversationDb.store,
+      mcpUrl,
+      model: inspectingModel,
+      user,
+      bearerToken: token,
+      conversationId: t1.conversationId,
+      message: 'yes',
+      maxSteps: 2,
+      now: () => now,
+    });
+
+    expect(capturedSystems[0]).toContain(`Pending preview: confirmationId "${confId}"`);
+    expect(capturedSystems[0]).toContain('total ₹200');
+    expect(capturedSystems[0]).toContain('awaitingSecondYes=false');
+    expect(capturedSystems[0]).toContain(
+      'Do NOT call preview_order again unless the cart changed.',
+    );
+  });
+
+  it('relaxes optional MCP tool JSON schemas to allow null without min constraints and strips null/"" before calling /mcp', async () => {
+    const rawInputSchema = {
+      type: 'object',
+      required: ['restaurantId'],
+      properties: {
+        restaurantId: { type: 'string', minLength: 1 },
+        cuisine: { type: 'string', minLength: 1, maxLength: 80, description: 'Exact cuisine.' },
+        maxSpiceLevel: { type: 'integer', minimum: 0, maximum: 5, description: 'Max spice.' },
+        maxPrice: { type: 'integer', exclusiveMinimum: 0, maximum: 100000 },
+        sort: { type: 'string', enum: ['rating', 'price'], default: 'rating' },
+      },
+    };
+    const relaxed = relaxOptionalToolInputSchema(rawInputSchema);
+    const props = relaxed.properties as Record<string, Record<string, unknown>>;
+
+    // Required field keeps its original constraints.
+    expect(props.restaurantId).toEqual({ type: 'string', minLength: 1 });
+
+    // Optional fields accept null and drop minLength/minimum/exclusiveMinimum.
+    expect(props.cuisine).toEqual({
+      description: 'Exact cuisine.',
+      anyOf: [{ type: 'string', maxLength: 80 }, { type: 'null' }],
+    });
+    expect(props.maxSpiceLevel).toEqual({
+      description: 'Max spice.',
+      anyOf: [{ type: 'integer', maximum: 5 }, { type: 'null' }],
+    });
+    expect(props.maxPrice).toEqual({
+      anyOf: [{ type: 'integer', maximum: 100000 }, { type: 'null' }],
+    });
+    expect(props.sort).toEqual({
+      default: 'rating',
+      anyOf: [{ type: 'string', enum: ['rating', 'price'] }, { type: 'null' }],
+    });
+
+    // Exact failing cases from live smoke: cuisine "" and maxSpiceLevel null are stripped.
+    expect(
+      stripEmptyAndNullArgs({
+        cuisine: '',
+        query: '   ',
+        maxSpiceLevel: null,
+        maxPrice: undefined,
+        spiceLevel: 0,
+        includeClosed: false,
+        city: 'Bengaluru',
+      }),
+    ).toEqual({
+      spiceLevel: 0,
+      includeClosed: false,
+      city: 'Bengaluru',
+    });
+
+    // Verify buildAgentToolsFromMcp strips null/"" before calling mcpClient.callTool.
+    const capturedCalls: Array<{ name: string; arguments?: Record<string, unknown> }> = [];
+    const fakeMcp = {
+      listTools: async () => ({
+        tools: [
+          {
+            name: 'search_restaurants',
+            description: 'Search restaurants',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                cuisine: { type: 'string', minLength: 1 },
+                maxSpiceLevel: { type: 'integer', minimum: 0, maximum: 5 },
+              },
+            },
+          },
+        ],
+      }),
+      callTool: async (callParams: { name: string; arguments?: Record<string, unknown> }) => {
+        capturedCalls.push(callParams);
+        return { isError: false, structuredContent: { restaurants: [] } };
+      },
+      close: async () => {},
+    };
+
+    const { baseUrl, mcpUrl, conversationDb } = await startServer();
+    const { token, user } = await createEvalUserAndToken(baseUrl, {
+      diet: 'veg',
+      allergens: [],
+      city: 'Bengaluru',
+      budget: 500,
+    });
+    await runAgentTurn({
+      conversationStore: conversationDb.store,
+      mcpUrl,
+      model: makeScriptedModel([
+        () => toolCallStream('search_restaurants', { cuisine: '', maxSpiceLevel: null }),
+        () => textStream('Searched.'),
+      ]),
+      user,
+      bearerToken: token,
+      message: 'find food',
+      maxSteps: 3,
+      mcpClientFactory: async () => fakeMcp,
+    });
+    expect(capturedCalls).toEqual([{ name: 'search_restaurants', arguments: {} }]);
+  });
+
+  it('includes the hiddenUnsafeDishCount rule, disables tools on the final step, and sends a fallback reply when empty', async () => {
+    const { baseUrl, mcpUrl, conversationDb } = await startServer();
+    const { token, user } = await createEvalUserAndToken(baseUrl, {
+      diet: 'nonveg',
+      allergens: ['shellfish'],
+      city: 'Chennai',
+      budget: 1000,
+    });
+
+    const promptText = buildSystemPrompt(user);
+    expect(promptText).toContain('hiddenUnsafeDishCount');
+    expect(promptText).toMatch(/do not keep searching for the same thing/i);
+
+    // Track toolChoice sent to the model on each step when maxSteps = 2.
+    const toolChoices: unknown[] = [];
+    let step = 0;
+    const textOnlyFinalModel = new MockLanguageModelV4({
+      doStream: async (options) => {
+        toolChoices.push(options.toolChoice);
+        step += 1;
+        if (step === 1) {
+          return { stream: toolCallStream('search_restaurants', { query: 'prawn curry' }) };
+        }
+        return { stream: textStream('Prawn curry is unsafe due to your shellfish allergy.') };
+      },
+    });
+    const finalStepRes = await runAgentTurn({
+      conversationStore: conversationDb.store,
+      mcpUrl,
+      model: textOnlyFinalModel,
+      user,
+      bearerToken: token,
+      message: 'I want prawn curry',
+      maxSteps: 2,
+    });
+    expect(toolChoices).toHaveLength(2);
+    expect(toolChoices[0]).not.toEqual({ type: 'none' });
+    expect(toolChoices[1]).toEqual({ type: 'none' });
+    expect(finalStepRes.reply).toContain('shellfish allergy');
+
+    // Empty reply emits the exact fallback message as a normal text-delta (no error).
+    const emittedEvents: string[] = [];
+    const emptyEvents: Array<{ type: string; text?: string }> = [];
+    const emptyModel = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'stream-start' as const, warnings: [] },
+            {
+              type: 'finish' as const,
+              finishReason: { unified: 'stop' as const, raw: 'stop' },
+              usage: makeUsage(10, 0),
+            },
+          ],
+        }),
+      }),
+    });
+    const emptyRes = await runAgentTurn({
+      conversationStore: conversationDb.store,
+      mcpUrl,
+      model: emptyModel,
+      user,
+      bearerToken: token,
+      message: 'hello',
+      maxSteps: 2,
+      onEvent: (ev) => {
+        emittedEvents.push(ev.type);
+        if (ev.type === 'text-delta') {
+          emptyEvents.push({ type: ev.type, text: ev.text });
+        }
+      },
+    });
+    expect(emptyRes.reply).toBe(EMPTY_REPLY_FALLBACK);
+    expect(emittedEvents).not.toContain('error');
+    expect(emptyEvents).toEqual([{ type: 'text-delta', text: EMPTY_REPLY_FALLBACK }]);
+    const saved = await conversationDb.store.findByIdForUser(emptyRes.conversationId, user.id);
+    expect(saved?.messages.at(-1)).toEqual({ role: 'assistant', content: EMPTY_REPLY_FALLBACK });
   });
 });

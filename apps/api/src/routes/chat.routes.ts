@@ -1,8 +1,9 @@
 import type { LanguageModel } from 'ai';
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { z } from 'zod';
-import { runAgentTurn } from '../agent/run-agent-turn.js';
 import type { McpClientLike } from '../agent/mcp-tools.js';
+import type { AgentTokenPricing } from '../agent/model.js';
+import { runAgentTurn } from '../agent/run-agent-turn.js';
 import { AppError } from '../errors.js';
 import type { ConversationStore } from '../repositories/conversation.store.js';
 
@@ -22,6 +23,7 @@ export interface ChatRouterDeps {
   mcpUrl: string;
   maxSteps: number;
   timeoutMs: number;
+  pricing?: AgentTokenPricing;
   now?: () => Date;
   mcpClientFactory?: (params: { mcpUrl: string; bearerToken: string }) => Promise<McpClientLike>;
 }
@@ -110,6 +112,7 @@ export function createChatRouter(deps: ChatRouterDeps): Router {
           confirmAction: input.confirmAction,
           maxSteps: deps.maxSteps,
           abortSignal: abortController.signal,
+          pricing: deps.pricing,
           now: deps.now,
           mcpClientFactory: deps.mcpClientFactory,
           onEvent: (event) => {

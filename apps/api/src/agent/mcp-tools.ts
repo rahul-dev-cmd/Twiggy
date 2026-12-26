@@ -93,6 +93,84 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
 
+const REMOVED_OPTIONAL_CONSTRAINTS = new Set(['minLength', 'minimum', 'exclusiveMinimum']);
+
+function stripMinConstraints(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(stripMinConstraints);
+  }
+  if (typeof node !== 'object' || node === null) {
+    return node;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (REMOVED_OPTIONAL_CONSTRAINTS.has(key)) {
+      continue;
+    }
+    out[key] = stripMinConstraints(value);
+  }
+  return out;
+}
+
+function makeNullableSchema(prop: Record<string, unknown>): Record<string, unknown> {
+  const cleaned = stripMinConstraints(prop) as Record<string, unknown>;
+  const { description, default: defaultValue, ...rest } = cleaned;
+
+  if (rest.type === 'null') {
+    return cleaned;
+  }
+  if (Array.isArray(rest.type) && rest.type.includes('null')) {
+    return cleaned;
+  }
+  if (Array.isArray(rest.anyOf) && rest.anyOf.some((s) => asRecord(s).type === 'null')) {
+    return cleaned;
+  }
+
+  return {
+    ...(description !== undefined ? { description } : {}),
+    ...(defaultValue !== undefined ? { default: defaultValue } : {}),
+    anyOf: [rest, { type: 'null' }],
+  };
+}
+
+/**
+ * Relaxes optional properties in an MCP tool input JSON Schema before passing it to the LLM:
+ * every optional property accepts null and removes minLength/minimum/exclusiveMinimum constraints,
+ * while required properties keep their original schema. Output schemas are never touched.
+ */
+export function relaxOptionalToolInputSchema(rawSchema: unknown): JSONSchema7 {
+  const cloned = structuredClone(asRecord(rawSchema));
+  const required = new Set(
+    Array.isArray(cloned.required)
+      ? cloned.required.filter((x): x is string => typeof x === 'string')
+      : [],
+  );
+  const props = cloned.properties;
+  if (typeof props === 'object' && props !== null && !Array.isArray(props)) {
+    const nextProps: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(props as Record<string, unknown>)) {
+      nextProps[key] = required.has(key) ? value : makeNullableSchema(asRecord(value));
+    }
+    cloned.properties = nextProps;
+  }
+  return cloned as JSONSchema7;
+}
+
+/** Strips null, undefined, and empty/whitespace-only string values before calling /mcp. */
+export function stripEmptyAndNullArgs(input: Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value === null || value === undefined) {
+      continue;
+    }
+    if (typeof value === 'string' && value.trim() === '') {
+      continue;
+    }
+    cleaned[key] = value;
+  }
+  return cleaned;
+}
+
 function clearPending(state: AgentConversationStateRef): void {
   state.pending = null;
   state.previewBudgetInTurn = null;
@@ -162,7 +240,7 @@ export async function buildAgentToolsFromMcp(params: BuildMcpToolsParams): Promi
   const toolSet: ToolSet = {};
 
   for (const mcpTool of mcpTools) {
-    const schemaObj = asRecord(mcpTool.inputSchema) as JSONSchema7;
+    const schemaObj = relaxOptionalToolInputSchema(mcpTool.inputSchema);
 
     toolSet[mcpTool.name] = tool({
       description: mcpTool.description ?? '',
@@ -170,6 +248,7 @@ export async function buildAgentToolsFromMcp(params: BuildMcpToolsParams): Promi
       execute: async (rawArgs) => {
         const started = now().getTime();
         const inputArgs = asRecord(rawArgs);
+        const cleanedArgs = stripEmptyAndNullArgs(inputArgs);
         emit({ type: 'tool-call', toolName: mcpTool.name, input: inputArgs });
 
         if (mcpTool.name === 'place_order') {
@@ -178,7 +257,7 @@ export async function buildAgentToolsFromMcp(params: BuildMcpToolsParams): Promi
             confirmHighValue: _ignoredHigh,
             confirmOverBudget: _ignoredBudget,
             ...sanitizedArgs
-          } = inputArgs;
+          } = cleanedArgs;
           const confirmationId =
             typeof sanitizedArgs.confirmationId === 'string'
               ? sanitizedArgs.confirmationId
@@ -255,7 +334,7 @@ export async function buildAgentToolsFromMcp(params: BuildMcpToolsParams): Promi
 
         const result = await mcpClient.callTool({
           name: mcpTool.name,
-          arguments: inputArgs,
+          arguments: cleanedArgs,
         });
         const output = normalizeMcpResultOutput(result);
         const isError = Boolean(result.isError);

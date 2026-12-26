@@ -59,6 +59,12 @@ export interface MenuDishDto extends SearchDishDto {
   unsafeReasons: UnsafeReason[];
 }
 
+export interface MenuFilterOptions {
+  maxPrice?: number;
+  query?: string;
+  maxSpice?: number;
+}
+
 export interface RestaurantMenuDto {
   restaurant: {
     id: string;
@@ -75,6 +81,7 @@ export interface RestaurantMenuDto {
     distanceKm: number;
     travelMinutes: number;
   };
+  totalDishCount: number;
   dishes: MenuDishDto[];
 }
 
@@ -267,7 +274,11 @@ export class CatalogService {
     };
   }
 
-  async getRestaurantMenu(user: PublicUser, restaurantId: string): Promise<RestaurantMenuDto> {
+  async getRestaurantMenu(
+    user: PublicUser,
+    restaurantId: string,
+    filters: MenuFilterOptions = {},
+  ): Promise<RestaurantMenuDto> {
     const restaurant = await this.store.findRestaurantWithDishesById(restaurantId);
     if (!restaurant) {
       throw new AppError(
@@ -282,8 +293,22 @@ export class CatalogService {
     const distanceKm = roundKm(haversineDistanceKm(userCoords, restCoords));
     const travelMinutes = computeTravelMinutes(userCoords, restCoords);
     const profile = toProfile(user);
+    const normalizedQuery = filters.query?.trim().toLowerCase();
 
-    const dishes: MenuDishDto[] = restaurant.dishes.map((dish) => {
+    const filteredDishes = restaurant.dishes.filter((dish) => {
+      if (filters.maxPrice !== undefined && dish.price > filters.maxPrice) {
+        return false;
+      }
+      if (filters.maxSpice !== undefined && dish.spiceLevel > filters.maxSpice) {
+        return false;
+      }
+      if (normalizedQuery && !dish.name.toLowerCase().includes(normalizedQuery)) {
+        return false;
+      }
+      return true;
+    });
+
+    const dishes: MenuDishDto[] = filteredDishes.map((dish) => {
       const safety = evaluateDishSafety(profile, {
         id: dish.id,
         name: dish.name,
@@ -324,6 +349,7 @@ export class CatalogService {
         distanceKm,
         travelMinutes,
       },
+      totalDishCount: restaurant.dishes.length,
       dishes,
     };
   }

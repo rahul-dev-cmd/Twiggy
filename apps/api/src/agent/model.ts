@@ -1,8 +1,9 @@
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createGroq } from '@ai-sdk/groq';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import type { LanguageModel } from 'ai';
 
-export type AgentProvider = 'openrouter' | 'groq';
+export type AgentProvider = 'openrouter' | 'groq' | 'google';
 
 export interface AgentModelConfig {
   provider: AgentProvider;
@@ -15,6 +16,17 @@ export interface AgentModelEnv {
   AGENT_MODEL: string;
   OPENROUTER_API_KEY: string;
   GROQ_API_KEY: string;
+  GOOGLE_GENERATIVE_AI_API_KEY: string;
+}
+
+export interface AgentTokenPricing {
+  inputPerMTok: number | null;
+  outputPerMTok: number | null;
+}
+
+export interface ResolvedCost {
+  costUsd: number | null;
+  costEstimated: boolean;
 }
 
 /**
@@ -25,6 +37,10 @@ export function createAgentModel(config: AgentModelConfig): LanguageModel {
   if (config.provider === 'groq') {
     const groq = createGroq({ apiKey: config.apiKey });
     return groq(config.modelId);
+  }
+  if (config.provider === 'google') {
+    const google = createGoogleGenerativeAI({ apiKey: config.apiKey });
+    return google(config.modelId);
   }
 
   const openrouter = createOpenRouter({ apiKey: config.apiKey });
@@ -41,7 +57,11 @@ export function resolveAgentModelFromEnv(env: AgentModelEnv): LanguageModel | nu
   }
 
   const apiKey =
-    env.AGENT_PROVIDER === 'groq' ? env.GROQ_API_KEY.trim() : env.OPENROUTER_API_KEY.trim();
+    env.AGENT_PROVIDER === 'groq'
+      ? env.GROQ_API_KEY.trim()
+      : env.AGENT_PROVIDER === 'google'
+        ? env.GOOGLE_GENERATIVE_AI_API_KEY.trim()
+        : env.OPENROUTER_API_KEY.trim();
   if (!apiKey) {
     return null;
   }
@@ -53,7 +73,7 @@ export function resolveAgentModelFromEnv(env: AgentModelEnv): LanguageModel | nu
   });
 }
 
-/** Safely extracts OpenRouter USD cost from provider metadata (returns null for Groq or when absent). */
+/** Safely extracts OpenRouter USD cost from provider metadata (returns null for Groq, Google, or when absent). */
 export function extractOpenRouterCostUsd(providerMetadata: unknown): number | null {
   if (typeof providerMetadata !== 'object' || providerMetadata === null) {
     return null;
@@ -68,4 +88,34 @@ export function extractOpenRouterCostUsd(providerMetadata: unknown): number | nu
   }
   const cost = (usage as Record<string, unknown>).cost;
   return typeof cost === 'number' && Number.isFinite(cost) ? cost : null;
+}
+
+/**
+ * Uses the provider-reported cost when available (costEstimated: false).
+ * Otherwise estimates USD cost from token counts and env per-MTOK prices (costEstimated: true).
+ */
+export function resolveTurnCostUsd(
+  providerCostUsd: number | null,
+  inputTokens: number | null,
+  outputTokens: number | null,
+  pricing: AgentTokenPricing | undefined,
+): ResolvedCost {
+  if (providerCostUsd !== null && Number.isFinite(providerCostUsd)) {
+    return { costUsd: providerCostUsd, costEstimated: false };
+  }
+
+  if (
+    pricing &&
+    pricing.inputPerMTok !== null &&
+    pricing.outputPerMTok !== null &&
+    inputTokens !== null &&
+    outputTokens !== null
+  ) {
+    const estimated =
+      (inputTokens / 1_000_000) * pricing.inputPerMTok +
+      (outputTokens / 1_000_000) * pricing.outputPerMTok;
+    return { costUsd: Number(estimated.toFixed(8)), costEstimated: true };
+  }
+
+  return { costUsd: null, costEstimated: false };
 }

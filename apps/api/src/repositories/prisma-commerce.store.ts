@@ -271,6 +271,19 @@ export function createPrismaCommerceStore(prisma: PrismaClient): CommerceStore {
       });
     },
 
+    async findActiveConfirmationByUserAndHash(userId, cartHash, totalAmount, now) {
+      return prisma.orderConfirmation.findFirst({
+        where: {
+          userId,
+          cartHash,
+          totalAmount,
+          consumedAt: null,
+          expiresAt: { gt: now },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+    },
+
     async createConfirmation(data) {
       return buildTxAdapter(prisma).createConfirmation(data);
     },

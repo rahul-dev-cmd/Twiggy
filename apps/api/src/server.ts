@@ -51,6 +51,10 @@ const app = createApp({
   mcpInternalUrl: env.mcpInternalUrl,
   agentMaxSteps: env.AGENT_MAX_STEPS,
   agentTimeoutMs: env.AGENT_TIMEOUT_MS,
+  agentPricing: {
+    inputPerMTok: env.agentPriceInputPerMTok,
+    outputPerMTok: env.agentPriceOutputPerMTok,
+  },
   rateLimits: {
     evalTokenMax: env.EVAL_RATE_LIMIT_MAX,
     mcpMax: env.MCP_RATE_LIMIT_MAX,

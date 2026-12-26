@@ -334,6 +334,21 @@ export function createInMemoryCommerceStore(
       await txAdapter.clearCart(userId);
     },
 
+    async findActiveConfirmationByUserAndHash(userId, cartHash, totalAmount, now) {
+      const matches = [...confirmations.values()]
+        .filter(
+          (row) =>
+            row.userId === userId &&
+            row.cartHash === cartHash &&
+            row.totalAmount === totalAmount &&
+            row.consumedAt === null &&
+            row.expiresAt.getTime() > now.getTime(),
+        )
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id));
+      const found = matches[0];
+      return found ? { ...found, consumedAt: null } : null;
+    },
+
     async createConfirmation(data) {
       return txAdapter.createConfirmation(data);
     },

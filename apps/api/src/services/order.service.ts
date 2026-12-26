@@ -252,27 +252,39 @@ export class OrderService {
   }
 
   async previewOrder(user: PublicUser): Promise<OrderPreviewDto> {
+    const currentTime = this.now();
     const cart = await this.store.findCartByUserId(user.id);
     const summary = validateAndSummarizeCart(user, cart);
     const thresholds = evaluateOrderThresholds(summary.totalAmount, user.defaultBudget);
-    const expiresAt = new Date(this.now().getTime() + this.confirmationTtlMs);
 
-    const confirmation = await this.store.createConfirmation({
-      userId: user.id,
-      cartSnapshotJson: {
-        restaurantId: summary.restaurant.id,
-        restaurantName: summary.restaurant.name,
-        items: summary.items,
-        totalAmount: summary.totalAmount,
-        etaMinutes: summary.etaMinutes,
-        deliveryAddress: summary.deliveryAddress,
-      },
-      cartHash: summary.cartHash,
-      totalAmount: summary.totalAmount,
-      requiresHighValueConfirm: thresholds.requiresHighValueConfirm,
-      requiresOverBudgetConfirm: thresholds.requiresOverBudgetConfirm,
-      expiresAt,
-    });
+    // Idempotent preview: reuse an unexpired, unused confirmation for the same cart & flags.
+    const existing = await this.store.findActiveConfirmationByUserAndHash(
+      user.id,
+      summary.cartHash,
+      summary.totalAmount,
+      currentTime,
+    );
+    const confirmation =
+      existing &&
+      existing.requiresHighValueConfirm === thresholds.requiresHighValueConfirm &&
+      existing.requiresOverBudgetConfirm === thresholds.requiresOverBudgetConfirm
+        ? existing
+        : await this.store.createConfirmation({
+            userId: user.id,
+            cartSnapshotJson: {
+              restaurantId: summary.restaurant.id,
+              restaurantName: summary.restaurant.name,
+              items: summary.items,
+              totalAmount: summary.totalAmount,
+              etaMinutes: summary.etaMinutes,
+              deliveryAddress: summary.deliveryAddress,
+            },
+            cartHash: summary.cartHash,
+            totalAmount: summary.totalAmount,
+            requiresHighValueConfirm: thresholds.requiresHighValueConfirm,
+            requiresOverBudgetConfirm: thresholds.requiresOverBudgetConfirm,
+            expiresAt: new Date(currentTime.getTime() + this.confirmationTtlMs),
+          });
 
     return {
       confirmationId: confirmation.id,

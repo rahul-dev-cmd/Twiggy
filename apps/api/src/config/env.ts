@@ -24,22 +24,37 @@ const EnvSchema = z.object({
   ORDER_STAGE_ACCEPTED_SEC: z.coerce.number().int().min(1).max(3600).default(60),
   ORDER_STAGE_PREPARING_SEC: z.coerce.number().int().min(1).max(3600).default(120),
   ORDER_STAGE_OUT_FOR_DELIVERY_SEC: z.coerce.number().int().min(1).max(3600).default(120),
-  AGENT_PROVIDER: z.enum(['openrouter', 'groq']).default('openrouter'),
+  AGENT_PROVIDER: z.enum(['openrouter', 'groq', 'google']).default('openrouter'),
   OPENROUTER_API_KEY: z.string().optional().default(''),
   GROQ_API_KEY: z.string().optional().default(''),
+  GOOGLE_GENERATIVE_AI_API_KEY: z.string().optional().default(''),
   AGENT_MODEL: z.string().optional().default(''),
-  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(20).default(8),
+  AGENT_PRICE_INPUT_PER_MTOK: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.coerce.number().finite().min(0).max(10_000).optional(),
+  ),
+  AGENT_PRICE_OUTPUT_PER_MTOK: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.coerce.number().finite().min(0).max(10_000).optional(),
+  ),
+  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(20).default(10),
   AGENT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(45_000),
 });
 
 export type AppEnv = Omit<
   z.infer<typeof EnvSchema>,
-  'TRUST_PROXY' | 'MCP_ALLOWED_ORIGINS' | 'MCP_INTERNAL_URL'
+  | 'TRUST_PROXY'
+  | 'MCP_ALLOWED_ORIGINS'
+  | 'MCP_INTERNAL_URL'
+  | 'AGENT_PRICE_INPUT_PER_MTOK'
+  | 'AGENT_PRICE_OUTPUT_PER_MTOK'
 > & {
   corsOrigins: string[];
   mcpAllowedOrigins: string[];
   mcpInternalUrl: string;
   trustProxy: number;
+  agentPriceInputPerMTok: number | null;
+  agentPriceOutputPerMTok: number | null;
 };
 
 function parseOrigins(raw: string): string[] {
@@ -76,7 +91,10 @@ export function loadEnv(raw: NodeJS.ProcessEnv = process.env): AppEnv {
     AGENT_PROVIDER: parsed.AGENT_PROVIDER,
     OPENROUTER_API_KEY: parsed.OPENROUTER_API_KEY,
     GROQ_API_KEY: parsed.GROQ_API_KEY,
+    GOOGLE_GENERATIVE_AI_API_KEY: parsed.GOOGLE_GENERATIVE_AI_API_KEY,
     AGENT_MODEL: parsed.AGENT_MODEL,
+    agentPriceInputPerMTok: parsed.AGENT_PRICE_INPUT_PER_MTOK ?? null,
+    agentPriceOutputPerMTok: parsed.AGENT_PRICE_OUTPUT_PER_MTOK ?? null,
     AGENT_MAX_STEPS: parsed.AGENT_MAX_STEPS,
     AGENT_TIMEOUT_MS: parsed.AGENT_TIMEOUT_MS,
     corsOrigins,
