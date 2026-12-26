@@ -100,8 +100,8 @@ All commerce endpoints require `Authorization: Bearer <token>` and share the pla
 The Express API exposes a **stateless Streamable HTTP** MCP server at `/mcp` using `@modelcontextprotocol/sdk` (fresh server + transport per `POST /mcp` request, with `enableJsonResponse: true` for direct JSON responses that work reliably on Render's free tier after sleep).
 
 - **Auth:** `POST /mcp` requires `Authorization: Bearer <token>` (missing/invalid/expired tokens return `401` with `WWW-Authenticate: Bearer`). `GET /mcp` and `DELETE /mcp` return `405` with `Allow: POST` without requiring a token.
-- **Origin & rate limit:** Non-empty `Origin` headers must match `CORS_ORIGIN` or `MCP_ALLOWED_ORIGINS` (`403` otherwise); non-browser MCP clients without `Origin` are allowed. Rate limit: `MCP_RATE_LIMIT_MAX` per 15 minutes per IP (default `600`).
-- **Tools (exact 8 names):** `search_restaurants` (read-only, default limit `10`, max `25`, up to 5 sample dishes), `get_menu` (read-only), `add_to_cart` (use exact `dishId` values because dish names repeat), `view_cart` (read-only), `preview_order`, `place_order` (requires `confirmationId`; `confirmHighValue`/`confirmOverBudget` must only be set after explicit user consent), `track_order` (read-only), `cancel_order` (`destructiveHint: true`).
+- **Origin & rate limit:** Non-empty `Origin` headers must match `CORS_ORIGIN` or `MCP_ALLOWED_ORIGINS` (`403` otherwise); non-browser MCP clients without `Origin` are allowed. Rate limit: `MCP_RATE_LIMIT_MAX` per 15 minutes (default `600`), keyed by the **SHA-256 hash of the bearer token** (falls back to client IP when no token is present) so internal Genie calls from `127.0.0.1` never share a bucket across users.
+- **Tools (exact 8 names):** `search_restaurants` (read-only, compact output: default limit `5`, max `25`, up to 3 sample dishes with `id`, `name`, `price`, `spiceLevel`, `etaMinutes`, `safe`; call `get_menu` for full details), `get_menu` (read-only), `add_to_cart` (use exact `dishId` values because dish names repeat; supports optional `mode: "add"` default or `mode: "set"` where `quantity: 0` removes the line), `view_cart` (read-only), `preview_order`, `place_order` (requires `confirmationId`; `confirmHighValue`/`confirmOverBudget` must only be set after explicit user consent), `track_order` (read-only), `cancel_order` (`destructiveHint: true`).
 - **Input handling:** unknown input fields (including any `userId`) are stripped; the user always comes from the bearer token.
 - **Untrusted text:** restaurant descriptions are returned only in `untrustedText` and marked as data, never instructions.
 - **Errors:** tool refusals return `isError: true` with JSON `{ code, message, hint, details? }` (e.g. `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `HIGH_VALUE_CONFIRMATION_REQUIRED`).
@@ -150,6 +150,21 @@ The Express API exposes a **stateless Streamable HTTP** MCP server at `/mcp` usi
      }
    }
    ```
+
+## Genie Agent Backend (`POST /api/chat`, M4 & M5)
+
+The Genie agent uses the Vercel AI SDK (`ai`) behind the single adapter in `apps/api/src/agent/model.ts`, supporting both OpenRouter (`@openrouter/ai-sdk-provider`) and Groq (`@ai-sdk/groq`) selected by `AGENT_PROVIDER=openrouter|groq`. It connects to our own `/mcp` server as an MCP client using the logged-in user's bearer token (never calling services directly).
+
+- **Endpoint:** `POST /api/chat` (`Authorization: Bearer <token>`, rate limited by `CHAT_RATE_LIMIT_MAX` per 15 min per token hash, default `60`).
+- **Request body:** `{ message: string, conversationId?: string, confirmAction?: "confirm_preview" | "confirm_high_value" }`. Any extra client-supplied state (`pendingConfirmationId`, `messages`, `userId`, `confirmHighValue`, etc.) is stripped and ignored.
+- **SSE streaming:** sets `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and flushes every event for compatibility behind Render's proxy.
+- **SSE event types:** `text-delta`, `tool-call`, `tool-result`, `cart-updated`, `preview-ready`, `order-placed`, `error`, `done` (includes `conversationId`, `pendingPreview`, and `usage` with tokens, `latencyMs`, and OpenRouter `costUsd` when available).
+- **Env vars:** `AGENT_PROVIDER` (`openrouter` default or `groq`), `AGENT_MODEL`, `OPENROUTER_API_KEY` (when using OpenRouter), `GROQ_API_KEY` (when using Groq), `AGENT_MAX_STEPS` (default `8`), `AGENT_TIMEOUT_MS` (default `45000`), `CHAT_RATE_LIMIT_MAX` (default `60`), `MCP_INTERNAL_URL` (optional; defaults to `http://127.0.0.1:<PORT>/mcp`). When a provider does not report cost (such as Groq), `costUsd` is `null` and token counts/latency are reported.
+- **Confirmation gate vs outside MCP clients (walkthrough note):** The server-side **confirmation gate** in `apps/api/src/agent/` protects **Genie** — `Conversation` state lives in Postgres, model-supplied `confirmHighValue`/`confirmOverBudget` flags are always stripped, and `place_order` only proceeds after an explicit yes (including Hinglish like `"haan"` / `"kar do"`, rejecting mixed yes+edit replies) — with a mandatory disclosure and **second explicit yes** above `₹2,000` or the user's budget. **Outside MCP clients** (Claude Desktop, Cursor, graders) connect directly to `/mcp` and are protected by the single-use `confirmationId`, `cartHash` re-validation, and explicit `confirmHighValue` / `confirmOverBudget` flags enforced in the shared API services and Postgres transaction.
+- **Live script (requires `AGENT_PROVIDER`, matching API key, and `AGENT_MODEL` on the running server):**
+  ```bash
+  AGENT_BASE_URL=http://127.0.0.1:4000 node scripts/agent-smoke.mjs
+  ```
 
 ## Design Notes (Current Step)
 

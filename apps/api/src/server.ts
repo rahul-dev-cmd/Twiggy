@@ -1,7 +1,9 @@
+import { resolveAgentModelFromEnv } from './agent/model.js';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { checkDatabaseHealth, disconnectPrisma, getPrisma } from './db/client.js';
 import { createPrismaCommerceStore } from './repositories/prisma-commerce.store.js';
+import { createPrismaConversationStore } from './repositories/prisma-conversation.store.js';
 import { createPrismaUserStore } from './repositories/prisma-user.store.js';
 import { AuthService } from './services/auth.service.js';
 import { CartService } from './services/cart.service.js';
@@ -13,6 +15,7 @@ const env = loadEnv();
 const prisma = getPrisma();
 const userStore = createPrismaUserStore(prisma);
 const commerceStore = createPrismaCommerceStore(prisma);
+const conversationStore = createPrismaConversationStore(prisma);
 
 const authService = new AuthService(userStore, {
   authTokenTtlDays: env.AUTH_TOKEN_TTL_DAYS,
@@ -31,6 +34,8 @@ const orderService = new OrderService(commerceStore, {
   },
 });
 
+const agentModel = resolveAgentModelFromEnv(env);
+
 const app = createApp({
   corsOrigins: env.corsOrigins,
   mcpAllowedOrigins: env.mcpAllowedOrigins,
@@ -41,9 +46,15 @@ const app = createApp({
   catalogService,
   cartService,
   orderService,
+  conversationStore,
+  resolveAgentModel: () => agentModel,
+  mcpInternalUrl: env.mcpInternalUrl,
+  agentMaxSteps: env.AGENT_MAX_STEPS,
+  agentTimeoutMs: env.AGENT_TIMEOUT_MS,
   rateLimits: {
     evalTokenMax: env.EVAL_RATE_LIMIT_MAX,
     mcpMax: env.MCP_RATE_LIMIT_MAX,
+    chatMax: env.CHAT_RATE_LIMIT_MAX,
   },
 });
 

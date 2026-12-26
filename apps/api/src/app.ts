@@ -1,14 +1,18 @@
+import type { LanguageModel } from 'ai';
 import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { ZodError } from 'zod';
 import type { HealthResponse } from '@twiggy/shared';
+import type { McpClientLike } from './agent/mcp-tools.js';
 import { AppError } from './errors.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { createRateLimiters, type RateLimitConfig } from './middleware/rate-limit.js';
+import type { ConversationStore } from './repositories/conversation.store.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createCartRouter } from './routes/cart.routes.js';
 import { createCatalogRouter } from './routes/catalog.routes.js';
+import { createChatRouter } from './routes/chat.routes.js';
 import { createMcpRouter } from './routes/mcp.routes.js';
 import { createMeRouter } from './routes/me.routes.js';
 import { createOrderRouter } from './routes/order.routes.js';
@@ -28,6 +32,13 @@ export interface AppDeps {
   catalogService: CatalogService;
   cartService: CartService;
   orderService: OrderService;
+  conversationStore: ConversationStore;
+  resolveAgentModel?: () => LanguageModel | null;
+  mcpInternalUrl?: string;
+  agentMaxSteps?: number;
+  agentTimeoutMs?: number;
+  agentNow?: () => Date;
+  mcpClientFactory?: (params: { mcpUrl: string; bearerToken: string }) => Promise<McpClientLike>;
   rateLimits?: RateLimitConfig;
 }
 
@@ -85,6 +96,19 @@ export function createApp(deps: AppDeps): Express {
       catalogService: deps.catalogService,
       cartService: deps.cartService,
       orderService: deps.orderService,
+    }),
+  );
+  app.use(
+    createChatRouter({
+      requireAuth,
+      rateLimiter: limiters.chatLimiter,
+      conversationStore: deps.conversationStore,
+      resolveModel: deps.resolveAgentModel ?? (() => null),
+      mcpUrl: deps.mcpInternalUrl ?? 'http://127.0.0.1:4000/mcp',
+      maxSteps: deps.agentMaxSteps ?? 8,
+      timeoutMs: deps.agentTimeoutMs ?? 45_000,
+      now: deps.agentNow,
+      mcpClientFactory: deps.mcpClientFactory,
     }),
   );
 

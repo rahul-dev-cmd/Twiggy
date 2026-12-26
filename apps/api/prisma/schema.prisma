@@ -48,6 +48,7 @@ model User {
   cart          Cart?
   confirmations OrderConfirmation[]
   orders        Order[]
+  conversations Conversation[]
 }
 
 model AuthToken {
@@ -184,4 +185,26 @@ model OrderEvent {
   createdAt DateTime    @default(now())
 
   @@index([orderId, createdAt])
+}
+
+model Conversation {
+  id                         String    @id @default(cuid())
+  userId                     String
+  user                       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messagesJson               Json      @default("[]")
+  lastCartMutationAt         DateTime?
+  pendingConfirmationId      String?
+  pendingCartHash            String?
+  pendingTotalAmount         Int?
+  pendingRequiresHighValue   Boolean   @default(false)
+  pendingRequiresOverBudget  Boolean   @default(false)
+  pendingHighValueDisclosed  Boolean   @default(false)
+  pendingOverBudgetDisclosed Boolean   @default(false)
+  pendingFirstYesAt          DateTime?
+  pendingExpiresAt           DateTime?
+  pendingCreatedAt           DateTime?
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
+
+  @@index([userId, updatedAt])
 }

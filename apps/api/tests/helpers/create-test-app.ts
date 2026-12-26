@@ -1,4 +1,6 @@
+import type { LanguageModel } from 'ai';
 import { createApp } from '../../src/app.js';
+import type { McpClientLike } from '../../src/agent/mcp-tools.js';
 import type { RateLimitConfig } from '../../src/middleware/rate-limit.js';
 import { AuthService } from '../../src/services/auth.service.js';
 import { CartService } from '../../src/services/cart.service.js';
@@ -7,6 +9,7 @@ import { OrderService } from '../../src/services/order.service.js';
 import type { StageDurationsSec } from '../../src/services/order-lifecycle.js';
 import { ProfileService } from '../../src/services/profile.service.js';
 import { createInMemoryCommerceStore } from './in-memory-commerce-store.js';
+import { createInMemoryConversationStore } from './in-memory-conversation-store.js';
 import { createInMemoryUserStore } from './in-memory-user-store.js';
 
 export interface TestAppOptions {
@@ -17,11 +20,17 @@ export interface TestAppOptions {
   evalTokenTtlHours?: number;
   confirmationTtlMinutes?: number;
   stageDurations?: StageDurationsSec;
+  resolveAgentModel?: () => LanguageModel | null;
+  mcpInternalUrl?: string;
+  agentMaxSteps?: number;
+  agentTimeoutMs?: number;
+  mcpClientFactory?: (params: { mcpUrl: string; bearerToken: string }) => Promise<McpClientLike>;
 }
 
 export function createTestApp(options: TestAppOptions = {}) {
   const db = createInMemoryUserStore();
   const commerceDb = createInMemoryCommerceStore((userId) => db.store.findPublicUserById(userId));
+  const conversationDb = createInMemoryConversationStore();
 
   const authService = new AuthService(db.store, {
     authTokenTtlDays: options.authTokenTtlDays ?? 7,
@@ -51,6 +60,13 @@ export function createTestApp(options: TestAppOptions = {}) {
     catalogService,
     cartService,
     orderService,
+    conversationStore: conversationDb.store,
+    resolveAgentModel: options.resolveAgentModel,
+    mcpInternalUrl: options.mcpInternalUrl,
+    agentMaxSteps: options.agentMaxSteps,
+    agentTimeoutMs: options.agentTimeoutMs,
+    agentNow: options.now,
+    mcpClientFactory: options.mcpClientFactory,
     rateLimits: options.rateLimits,
   });
 
@@ -58,6 +74,7 @@ export function createTestApp(options: TestAppOptions = {}) {
     app,
     db,
     commerceDb,
+    conversationDb,
     authService,
     profileService,
     catalogService,

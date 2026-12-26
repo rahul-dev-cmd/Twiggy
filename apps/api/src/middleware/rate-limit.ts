@@ -1,5 +1,6 @@
-import type { RequestHandler } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import type { Request, RequestHandler } from 'express';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { hashToken } from '../services/token.js';
 
 export const DEFAULT_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
@@ -9,6 +10,7 @@ export interface RateLimitConfig {
   signupMax?: number;
   evalTokenMax?: number;
   mcpMax?: number;
+  chatMax?: number;
 }
 
 export interface ApiRateLimiters {
@@ -16,19 +18,42 @@ export interface ApiRateLimiters {
   signupLimiter: RequestHandler;
   evalTokenLimiter: RequestHandler;
   mcpLimiter: RequestHandler;
+  chatLimiter: RequestHandler;
 }
 
-function buildLimiter(windowMs: number, max: number, message: string): RequestHandler {
+function buildLimiter(
+  windowMs: number,
+  max: number,
+  message: string,
+  keyGenerator?: (req: Request) => string,
+): RequestHandler {
   return rateLimit({
     windowMs,
     max,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    ...(keyGenerator ? { keyGenerator } : {}),
     message: {
       error: message,
       code: 'RATE_LIMITED',
     },
   });
+}
+
+/**
+ * Keys /mcp rate limiting by the SHA-256 hash of the bearer token when present so
+ * internal agent requests from 127.0.0.1 do not share one IP bucket across users.
+ * Falls back to normalized client IP when no bearer token is sent.
+ */
+function mcpRateLimitKey(req: Request): string {
+  const header = req.headers.authorization;
+  if (header) {
+    const parts = header.trim().split(/\s+/);
+    if (parts.length === 2 && parts[0]?.toLowerCase() === 'bearer' && parts[1]) {
+      return `tok:${hashToken(parts[1])}`;
+    }
+  }
+  return `ip:${ipKeyGenerator(req.ip ?? '127.0.0.1')}`;
 }
 
 export function createRateLimiters(config: RateLimitConfig = {}): ApiRateLimiters {
@@ -53,6 +78,13 @@ export function createRateLimiters(config: RateLimitConfig = {}): ApiRateLimiter
       windowMs,
       config.mcpMax ?? 600,
       'Too many MCP requests. Please try again later.',
+      mcpRateLimitKey,
+    ),
+    chatLimiter: buildLimiter(
+      windowMs,
+      config.chatMax ?? 60,
+      'Too many chat requests. Please try again later.',
+      mcpRateLimitKey,
     ),
   };
 }

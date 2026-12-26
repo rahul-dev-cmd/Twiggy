@@ -52,7 +52,7 @@ export function createTwiggyMcpServer(deps: TwiggyMcpDeps): McpServer {
   server.registerTool(
     'search_restaurants',
     {
-      description: `Search open Twiggy restaurants (or include closed when requested) and dishes safe for the authenticated user's diet and allergens. Results are compact (default 10, max 25 restaurants, up to 5 sample dishes each); call get_menu for a full menu. ${UNTRUSTED_DATA_DISCLAIMER}`,
+      description: `Search open Twiggy restaurants (or include closed when requested) and dishes safe for the authenticated user's diet and allergens. Results are compact (default 5, max 25 restaurants, up to 3 sample dishes each with id, name, price, spiceLevel, etaMinutes, safe); call get_menu for full dish details. ${UNTRUSTED_DATA_DISCLAIMER}`,
       inputSchema: SearchRestaurantsInputShape,
       outputSchema: SearchRestaurantsOutputShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
@@ -96,14 +96,14 @@ export function createTwiggyMcpServer(deps: TwiggyMcpDeps): McpServer {
   server.registerTool(
     'add_to_cart',
     {
-      description: `Add a dish to the authenticated user's cart using an exact dishId returned by get_menu or search_restaurants (dish names repeat inside a restaurant, so never guess by name). Server enforces allergens, diet, open status, single-restaurant cart, and quantity limits (1-10 per line, max 20 lines). ${UNTRUSTED_DATA_DISCLAIMER}`,
+      description: `Add, set, or remove a dish in the authenticated user's cart using an exact dishId returned by get_menu or search_restaurants (dish names repeat inside a restaurant, so never guess by name). mode="add" (default) adds quantity (1-10); mode="set" sets the exact quantity, and quantity=0 removes the line. To swap dishes, remove the old line then add the new dish and call preview_order again. Server enforces allergens, diet, open status, single-restaurant cart, and quantity limits. ${UNTRUSTED_DATA_DISCLAIMER}`,
       inputSchema: AddToCartInputShape,
       outputSchema: CartOutputShape,
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
     async (args) => {
       try {
-        const cart = await cartService.addItem(user, args);
+        const cart = await cartService.applyItemChange(user, args);
         const { structuredContent, summary } = mapCartResult(cart);
         return {
           content: [{ type: 'text', text: summary }],

@@ -175,6 +175,9 @@ export const RestaurantSearchQuerySchema = z
   .strict();
 export type RestaurantSearchQuery = z.infer<typeof RestaurantSearchQuerySchema>;
 
+export const CartItemModeSchema = z.enum(['add', 'set']);
+export type CartItemMode = z.infer<typeof CartItemModeSchema>;
+
 export const AddCartItemSchema = z
   .object({
     dishId: z.string().trim().min(1).max(40),
@@ -182,6 +185,15 @@ export const AddCartItemSchema = z
   })
   .strict();
 export type AddCartItemInput = z.infer<typeof AddCartItemSchema>;
+
+export const ApplyCartItemChangeSchema = z
+  .object({
+    dishId: z.string().trim().min(1).max(40),
+    mode: CartItemModeSchema.optional().default('add'),
+    quantity: z.number().int().min(0).max(MAX_ITEM_QUANTITY).optional().default(1),
+  })
+  .strict();
+export type ApplyCartItemChangeInput = z.infer<typeof ApplyCartItemChangeSchema>;
 
 export const UpdateCartItemSchema = z
   .object({

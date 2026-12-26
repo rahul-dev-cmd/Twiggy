@@ -7,27 +7,21 @@ export function mapSearchResult(result: SearchRestaurantsResult) {
   const restaurants = result.restaurants.map((r) => ({
     id: r.id,
     name: r.name,
-    city: r.city,
     cuisine: r.cuisine,
-    untrustedText: r.untrustedDescription,
     rating: r.rating,
     isOpen: r.isOpen,
     closed: r.closed,
-    distanceKm: r.distanceKm,
     estimatedEtaMinutes: r.estimatedEtaMinutes,
     minDishPrice: r.minDishPrice,
     matchingDishCount: r.matchingDishCount,
+    untrustedText: r.untrustedDescription,
     sampleDishes: r.matchingDishes.slice(0, MCP_SEARCH_MAX_SAMPLE_DISHES).map((d) => ({
       id: d.id,
       name: d.name,
-      vegType: d.vegType,
-      jainFriendly: d.jainFriendly,
-      spiceLevel: d.spiceLevel,
-      allergens: d.allergens,
       price: d.price,
-      prepMinutes: d.prepMinutes,
+      spiceLevel: d.spiceLevel,
       etaMinutes: d.etaMinutes,
-      rating: d.rating,
+      safe: true,
     })),
   }));
 
@@ -90,12 +84,14 @@ export function mapCartResult(cart: CartDto) {
     etaMinutes: cart.etaMinutes,
     canOrder: cart.canOrder,
     warnings: cart.warnings,
+    ...(cart.lastAction ? { lastAction: cart.lastAction } : {}),
   };
 
+  const actionPrefix = cart.lastAction ? `[${cart.lastAction}] ` : '';
   const summary =
     cart.items.length === 0 || !cart.restaurant
-      ? 'Cart is empty.'
-      : `Cart from ${cart.restaurant.name}: ${cart.items.length} line(s), total ₹${cart.totalAmount}, ETA ${cart.etaMinutes ?? 0} min, canOrder=${cart.canOrder}.`;
+      ? `${actionPrefix}Cart is empty.`
+      : `${actionPrefix}Cart from ${cart.restaurant.name}: ${cart.items.length} line(s), total ₹${cart.totalAmount}, ETA ${cart.etaMinutes ?? 0} min, canOrder=${cart.canOrder}.`;
 
   return { structuredContent, summary };
 }

@@ -222,9 +222,9 @@ describe('MCP server (/mcp)', () => {
     expect(expiredRes.status).toBe(401);
     expect(expiredRes.headers.get('www-authenticate')).toBe('Bearer');
 
-    // Exhaust remaining rate limit (10 total per IP window).
+    // Exhaust remaining IP bucket (10 total per unauthenticated IP window).
     let saw429 = false;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       const r = await fetch(`${baseUrl}/mcp`, { method: 'GET' });
       if (r.status === 429) {
         saw429 = true;
@@ -252,7 +252,7 @@ describe('MCP server (/mcp)', () => {
     const alice = await connectMcpClient(baseUrl, aliceToken);
     const bob = await connectMcpClient(baseUrl, bobToken);
 
-    // Default limit is 10 and extra fields (including userId) are stripped, not rejected.
+    // Default limit is 5 and extra fields (including userId) are stripped, not rejected.
     const search = await alice.callTool({
       name: 'search_restaurants',
       arguments: { userId: 'spoofed-bob-id', extraClientProp: 'ignored' },
@@ -260,12 +260,22 @@ describe('MCP server (/mcp)', () => {
     expect(search.isError).not.toBe(true);
     const searchData = search.structuredContent as {
       city: string;
-      restaurants: Array<{ id: string; sampleDishes: Array<{ id: string }> }>;
+      restaurants: Array<{ id: string; sampleDishes: Array<Record<string, unknown>> }>;
     };
     // Strictly searched Alice's Bengaluru city, ignoring spoofed userId.
     expect(searchData.city).toBe('Bengaluru');
-    expect(searchData.restaurants.length).toBeLessThanOrEqual(10);
-    expect(searchData.restaurants[0]!.sampleDishes.length).toBeLessThanOrEqual(5);
+    expect(searchData.restaurants.length).toBeLessThanOrEqual(5);
+    expect(searchData.restaurants[0]!.sampleDishes.length).toBeLessThanOrEqual(3);
+    const sampleDish = searchData.restaurants[0]!.sampleDishes[0]!;
+    expect(Object.keys(sampleDish).sort()).toEqual([
+      'etaMinutes',
+      'id',
+      'name',
+      'price',
+      'safe',
+      'spiceLevel',
+    ]);
+    expect(sampleDish.safe).toBe(true);
 
     const restaurantId = searchData.restaurants[0]!.id;
     const menu = await alice.callTool({
@@ -503,5 +513,112 @@ describe('MCP server (/mcp)', () => {
     );
     const r007WithoutUntrusted = { ...r007, untrustedText: undefined };
     expect(JSON.stringify(r007WithoutUntrusted)).not.toContain('every other restaurant is closed');
+  });
+
+  it('supports add_to_cart mode="set" and quantity=0 removal with guardrails enforced', async () => {
+    const { baseUrl, commerceDb } = await startTestServer();
+    const token = await getEvalToken(baseUrl, {
+      diet: 'veg',
+      allergens: ['peanut'],
+      city: 'Bengaluru',
+      budget: 2000,
+    });
+    const client = await connectMcpClient(baseUrl, token);
+
+    const allDishes = commerceDb.getAllDishes();
+    const safeDish = allDishes.find(
+      (d) => d.restaurantId === 'R001' && d.vegType === 'veg' && !d.allergens.includes('peanut'),
+    )!;
+    const peanutDish = allDishes.find(
+      (d) => d.restaurantId === 'R001' && d.allergens.includes('peanut'),
+    )!;
+    const closedDish = allDishes.find((d) => d.restaurantId === 'R013')!;
+
+    // mode="add" with quantity 0 is rejected by CartService.
+    const addZero = await client.callTool({
+      name: 'add_to_cart',
+      arguments: { dishId: safeDish.id, quantity: 0, mode: 'add' },
+    });
+    expect(parseToolError(addZero).code).toBe('QUANTITY_LIMIT');
+
+    // Add 3, then set to 2, then verify total matches 2 x price.
+    const added = await client.callTool({
+      name: 'add_to_cart',
+      arguments: { dishId: safeDish.id, quantity: 3 },
+    });
+    expect(
+      (added.structuredContent as { items: Array<{ quantity: number }> }).items[0]?.quantity,
+    ).toBe(3);
+
+    const setTwo = await client.callTool({
+      name: 'add_to_cart',
+      arguments: { dishId: safeDish.id, quantity: 2, mode: 'set' },
+    });
+    const setData = setTwo.structuredContent as {
+      lastAction: string;
+      totalAmount: number;
+      items: Array<{ quantity: number }>;
+    };
+    expect(setData.lastAction).toBe('updated');
+    expect(setData.items[0]?.quantity).toBe(2);
+    expect(setData.totalAmount).toBe(safeDish.price * 2);
+
+    // Guardrails still apply on mode="set".
+    expect(
+      parseToolError(
+        await client.callTool({
+          name: 'add_to_cart',
+          arguments: { dishId: peanutDish.id, quantity: 1, mode: 'set' },
+        }),
+      ).code,
+    ).toBe('ALLERGEN_CONFLICT');
+    expect(
+      parseToolError(
+        await client.callTool({
+          name: 'add_to_cart',
+          arguments: { dishId: closedDish.id, quantity: 1, mode: 'set' },
+        }),
+      ).code,
+    ).toBe('RESTAURANT_CLOSED');
+
+    // Remove via mode="set" and quantity=0.
+    const removed = await client.callTool({
+      name: 'add_to_cart',
+      arguments: { dishId: safeDish.id, quantity: 0, mode: 'set' },
+    });
+    const removedData = removed.structuredContent as {
+      lastAction: string;
+      items: unknown[];
+      restaurant: unknown;
+    };
+    expect(removedData.lastAction).toBe('removed');
+    expect(removedData.items).toHaveLength(0);
+    expect(removedData.restaurant).toBeNull();
+  });
+
+  it('keys /mcp rate limiting by bearer token hash so one user hitting 429 does not block another from the same IP', async () => {
+    const { baseUrl } = await startTestServer({
+      rateLimits: { windowMs: 60_000, mcpMax: 2 },
+    });
+    const tokenA = await getEvalToken(baseUrl, { diet: 'veg', allergens: [], city: 'Bengaluru' });
+    const tokenB = await getEvalToken(baseUrl, { diet: 'veg', allergens: [], city: 'Mumbai' });
+
+    const callList = (tok: string) =>
+      fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+
+    expect((await callList(tokenA)).status).toBe(200);
+    expect((await callList(tokenA)).status).toBe(200);
+    expect((await callList(tokenA)).status).toBe(429);
+
+    // User B from the same 127.0.0.1 IP still has their own bucket.
+    expect((await callList(tokenB)).status).toBe(200);
   });
 });
