@@ -1,0 +1,36 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --font-sans: var(--font-nunito), ui-sans-serif, system-ui, sans-serif;
+}
+
+@keyframes twiggyFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.twiggy-fade {
+  animation: twiggyFadeIn 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes steamRise {
+  0%,
+  100% {
+    transform: translateY(0px);
+    opacity: 0.82;
+  }
+  50% {
+    transform: translateY(-4px);
+    opacity: 0.45;
+  }
+}
+
+.twiggy-steam {
+  animation: steamRise 3.2s ease-in-out infinite;
+}
