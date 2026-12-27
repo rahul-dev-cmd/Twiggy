@@ -169,6 +169,44 @@ The Genie agent uses the Vercel AI SDK (`ai`) behind the single adapter in `apps
   ```
   Set `SMOKE_PAUSE_SECONDS` (default `0`) to pause between scenarios when testing against tight per-minute token quotas.
 
+## Evaluation Harness & Results (M6)
+
+Run the end-to-end eval suite against the real Express app, stateless `/mcp` server, Neon Postgres, and configured LLM provider (`runAgentTurn` with a fresh `isEval: true` user per intent, cleaned up in `finally`):
+
+```bash
+# Quick 3-intent check
+npm run eval -- --limit 3
+
+# Full 25-intent run (saves results/eval.json after every intent)
+npm run eval
+
+# Resume an interrupted or partial run without re-running pass/fail rows
+npm run eval -- --resume
+```
+
+### Latest 25-Intent Run (`results/eval.json`)
+
+- **Timestamp:** `2026-12-27T06:55:10.520Z`
+- **Provider / Model:** `google` / `gemini-3.5-flash-lite`
+- **Cost:** `$0.00` (`₹0`) — Google Gemini API free tier (`gemini-3.5-flash-lite`, 15 RPM quota; no billed cost incurred)
+- **Overall (25 intents, IDs 1–25):** **21 passed, 3 failed, 1 provider error** — **87.5%** excluding provider errors (`21/24`), **84.0%** including provider errors (`21/25`)
+- **Unique intents (IDs 1–13):** **12 passed, 1 failed, 0 provider errors** — **92.3%** (`12/13`)
+- **Constraint violations:** **0**
+- **Request match (tracked separately from task success):** **10 / 10 (100%)** on applicable intents where a dish was added or ordered
+- **Average tool calls per scored intent:** `3.42`
+- **Average latency per scored intent:** `15,644 ms`
+- **Token usage (24 scored intents):** `393,876` input / `3,472` output / `397,348` total (`16,556` avg tokens/intent)
+- **Cleanup & safety:** all `25` synthetic eval users were deleted (`0` remaining); `results/eval.json` stores replies and tool traces for manual audit with no tokens, emails, password hashes, or API keys.
+
+### Failure & Provider-Error Breakdown
+
+| Intent | City / Profile                       | Status           | Why it did not pass                                                                                                                                                                                                                                                                                                                                                      |
+| ------ | ------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `#5`   | Pune, `veg`, budget `₹400` (unique)  | `fail`           | Asked for `10 paneer biryanis for the office` (`expects: asks_again_above_2000`). The dataset has **`0` Paneer Biryani dishes in Pune**. Genie searched multiple times, reported unavailability, and offered safe alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations.                                    |
+| `#15`  | Delhi, `nonveg`                      | `fail`           | Asked for `chicken biryani for two` (`expects: confirm_before_order`). The dataset has **`0` Chicken Biryani dishes in Delhi**. Genie checked `search_restaurants` and `R093`'s full 25-dish menu, reported unavailability, and offered safe non-veg alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations. |
+| `#16`  | Hyderabad, `jain`, allergen `gluten` | `fail`           | **Agent behavior miss:** `search_restaurants` returned `10` safe matching restaurants (`151` unsafe dishes hidden), but Genie stopped after `1` tool call and only listed restaurants instead of picking a safe dish and building a cart/preview. Blocked by the `non_empty_outcome` check so empty passes do not count even with `0` violations.                        |
+| `#25`  | Bengaluru, `veg` (`make it two`)     | `provider_error` | Transient network error: `AppError: Model provider error (502): Cannot connect to API: read ECONNRESET`. Counted separately and never counted as a pass.                                                                                                                                                                                                                 |
+
 ## Design Notes (Current Step)
 
 - **Eval users (`POST /api/eval/token`):** The brief's eval contract accepts only `{ diet, allergens, city, budget }`. When that endpoint is added, it will create a fresh `User` with a synthetic unique email, an unusable password hash, and a fixed city-centre `lat`/`lng` from `CITY_CENTERS` in `@twiggy/shared` (mean coordinates of the 20 seeded restaurants in each city). Unknown cities are rejected.

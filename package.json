@@ -24,7 +24,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "npm run typecheck -w @twiggy/shared && npm run typecheck -w @twiggy/api && npm run typecheck -w @twiggy/web",
-    "test": "npm run test -w @twiggy/api"
+    "test": "npm run test -w @twiggy/api",
+    "eval": "npm run build:api && node apps/api/dist/eval/run-eval.js"
   },
   "devDependencies": {
     "@eslint/js": "^9.30.0",
