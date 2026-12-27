@@ -354,9 +354,11 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
         stateRef.pending.requiresOverBudget,
       );
       if (disclosure) {
+        const replyDigits = reply.replace(/,/g, '');
         const needsHighMention = stateRef.pending.requiresHighValue && !/2,?000/.test(reply);
-        const needsTotalMention = !reply.includes(String(stateRef.pending.totalAmount));
-        if (needsHighMention || needsTotalMention || stateRef.pending.requiresOverBudget) {
+        const needsBudgetMention = stateRef.pending.requiresOverBudget && !/budget/i.test(reply);
+        const needsTotalMention = !replyDigits.includes(String(stateRef.pending.totalAmount));
+        if (needsHighMention || needsBudgetMention || needsTotalMention) {
           const suffix = reply.length > 0 ? `\n\n${disclosure}` : disclosure;
           reply += suffix;
           emit({ type: 'text-delta', text: suffix });

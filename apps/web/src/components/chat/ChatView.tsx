@@ -13,6 +13,7 @@ import {
   Sparkles,
   Wrench,
 } from 'lucide-react';
+import { stripMarkdown } from '@/lib/plain-text';
 import {
   ApiError,
   EMPTY_CART,
@@ -39,6 +40,7 @@ import {
 import { GenieMascot } from '../illustrations/TwiggyArt';
 import { TwiggyNav } from '../shared/TwiggyNav';
 import { CartPanel } from './CartPanel';
+import { OrderPlacedModal } from './OrderPlacedModal';
 
 const ORDER_POLL_INTERVAL_MS = 5000;
 
@@ -89,11 +91,14 @@ export function ChatView() {
   const [preview, setPreview] = useState<ServerOrderPreview | null>(null);
   const [pendingPreview, setPendingPreview] = useState<ServerPendingPreview | null>(null);
   const [activeOrder, setActiveOrder] = useState<ServerOrder | null>(null);
+  const [placedModalOrder, setPlacedModalOrder] = useState<ServerOrder | null>(null);
+  const [highlightOrder, setHighlightOrder] = useState(false);
   const [cancellingOrder, setCancellingOrder] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const endOfMessagesRef = useRef<HTMLDivElement>(null);
 
   const loadSession = useCallback(async () => {
@@ -130,6 +135,9 @@ export function ChatView() {
     void loadSession();
     return () => {
       abortRef.current?.abort();
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
     };
   }, [loadSession]);
 
@@ -263,6 +271,8 @@ export function ChatView() {
             },
             onOrderPlaced: (placedOrder) => {
               setActiveOrder(placedOrder);
+              // Popup opens strictly on the live order-placed SSE event (never on reload).
+              setPlacedModalOrder(placedOrder);
               setCart(EMPTY_CART);
               setPreview(null);
               setPendingPreview(null);
@@ -358,6 +368,21 @@ export function ChatView() {
       setCancellingOrder(false);
     }
   };
+
+  const handleTrackOrder = useCallback(() => {
+    setPlacedModalOrder(null);
+    setHighlightOrder(true);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileCartOpen(true);
+    }
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightOrder(false);
+      highlightTimerRef.current = null;
+    }, 3500);
+  }, []);
 
   const totalItemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
   const showingOrderOnMobile = totalItemCount === 0 && activeOrder !== null;
@@ -480,7 +505,7 @@ export function ChatView() {
                         }`}
                       >
                         {msg.content ? (
-                          msg.content
+                          stripMarkdown(msg.content)
                         ) : (
                           <span className="inline-flex items-center gap-2 text-[#777181]">
                             <Sparkles className="h-4 w-4 animate-pulse text-[#A77ADB]" />
@@ -534,6 +559,8 @@ export function ChatView() {
             className="sticky bottom-3 mt-auto flex items-center gap-2 rounded-full border border-[#E8E1ED] bg-white p-2 pl-5 shadow-[0_12px_30px_rgba(55,48,79,0.08)] focus-within:border-[#A77ADB] focus-within:ring-2 focus-within:ring-[#A77ADB]/20"
           >
             <input
+              id="chat-message-input"
+              name="message"
               type="text"
               value={inputValue}
               onChange={(event) => setInputValue(event.target.value)}
@@ -562,6 +589,7 @@ export function ChatView() {
           preview={preview}
           pendingPreview={pendingPreview}
           activeOrder={activeOrder}
+          highlightOrder={highlightOrder}
           busy={streaming}
           cancelling={cancellingOrder}
           cancelError={cancelError}
@@ -573,6 +601,14 @@ export function ChatView() {
           onCloseMobile={() => setMobileCartOpen(false)}
         />
       </main>
+
+      {placedModalOrder && (
+        <OrderPlacedModal
+          order={placedModalOrder}
+          onTrackOrder={handleTrackOrder}
+          onClose={() => setPlacedModalOrder(null)}
+        />
+      )}
     </div>
   );
 }

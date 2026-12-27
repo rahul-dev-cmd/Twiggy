@@ -127,18 +127,16 @@ export function SignupForm() {
       }
       animationKey="signup"
     >
-      <div className="text-center mb-3.5">
-        <h2 className="text-[24px] md:text-[27px] font-extrabold text-[#37304F] tracking-tight leading-tight">
+      <div className="text-center mb-2.5">
+        <h2 className="text-[24px] md:text-[26px] font-extrabold text-[#37304F] tracking-tight leading-tight">
           Create your account
         </h2>
-        <p className="mt-1 text-[13.5px] md:text-[14.5px] font-semibold text-[#6E677D]">
-          Join Twiggy today! 💜
-        </p>
+        <p className="mt-0.5 text-[13.5px] font-semibold text-[#6E677D]">Join Twiggy today! 💜</p>
       </div>
 
       {statusBanner && <StatusBanner status={statusBanner} />}
 
-      <form onSubmit={handleSubmit} noValidate className="space-y-2.5">
+      <form onSubmit={handleSubmit} noValidate className="space-y-2">
         <AuthInput
           id="fullName"
           label="Full name"
@@ -296,7 +294,7 @@ export function SignupForm() {
         </div>
       </form>
 
-      <div className="mt-4 text-center text-[13.5px] font-semibold text-[#777181]">
+      <div className="mt-3 text-center text-[13.5px] font-semibold text-[#777181]">
         Already have an account?{' '}
         <Link
           href="/login"

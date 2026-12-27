@@ -15,6 +15,7 @@ interface CartPanelProps {
   preview: ServerOrderPreview | null;
   pendingPreview: ServerPendingPreview | null;
   activeOrder: ServerOrder | null;
+  highlightOrder: boolean;
   busy: boolean;
   cancelling: boolean;
   cancelError: string | null;
@@ -49,6 +50,7 @@ function CartContent({
   preview,
   pendingPreview,
   activeOrder,
+  highlightOrder,
   busy,
   cancelling,
   cancelError,
@@ -277,7 +279,13 @@ function CartContent({
 
           {/* Active or just-placed order card */}
           {showOrder && (
-            <div className="space-y-2.5 rounded-2xl border border-[#E6D9F5] bg-[#F5EEFC] p-4">
+            <div
+              className={`space-y-2.5 rounded-2xl border p-4 transition-all duration-300 ${
+                highlightOrder
+                  ? 'border-[#A77ADB] bg-[#F1E6FC] ring-4 ring-[#A77ADB]/30 shadow-[0_8px_22px_rgba(167,122,219,0.28)]'
+                  : 'border-[#E6D9F5] bg-[#F5EEFC]'
+              }`}
+            >
               <div className="flex items-center gap-3">
                 <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white text-[#8F62CC] shadow-sm">
                   <Bike className="h-5 w-5" />

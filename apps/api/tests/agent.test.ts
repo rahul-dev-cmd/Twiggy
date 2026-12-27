@@ -769,6 +769,7 @@ describe('Genie agent backend (M4 & M5)', () => {
     const promptText = buildSystemPrompt(user);
     expect(promptText).toContain('hiddenUnsafeDishCount');
     expect(promptText).toMatch(/do not keep searching for the same thing/i);
+    expect(promptText).toMatch(/plain, friendly text without Markdown/i);
 
     // Track toolChoice sent to the model on each step when maxSteps = 2.
     const toolChoices: unknown[] = [];
@@ -834,5 +835,37 @@ describe('Genie agent backend (M4 & M5)', () => {
     expect(emptyEvents).toEqual([{ type: 'text-delta', text: EMPTY_REPLY_FALLBACK }]);
     const saved = await conversationDb.store.findByIdForUser(emptyRes.conversationId, user.id);
     expect(saved?.messages.at(-1)).toEqual({ role: 'assistant', content: EMPTY_REPLY_FALLBACK });
+  });
+
+  it('does not append a duplicate high-value disclosure when the model already stated the comma-formatted total and ₹2,000', async () => {
+    const { baseUrl, mcpUrl, conversationDb, commerceDb } = await startServer();
+    const { token, user } = await createEvalUserAndToken(baseUrl, {
+      diet: 'veg',
+      allergens: [],
+      city: 'Bengaluru',
+      budget: 5000,
+    });
+    const dish = commerceDb
+      .getAllDishes()
+      .find((d) => d.restaurantId === 'R001' && d.vegType === 'veg' && d.allergens.length === 0)!;
+    commerceDb.setDishPrice(dish.id, 300);
+
+    const modelText =
+      'Your preview totals ₹2,400, which exceeds ₹2,000. Please confirm twice before placing it.';
+    const res = await runAgentTurn({
+      conversationStore: conversationDb.store,
+      mcpUrl,
+      model: makeScriptedModel([
+        () => toolCallStream('add_to_cart', { dishId: dish.id, quantity: 8 }),
+        () => toolCallStream('preview_order', {}),
+        () => textStream(modelText),
+      ]),
+      user,
+      bearerToken: token,
+      message: 'order 8 and preview',
+      maxSteps: 5,
+    });
+    expect(res.reply).toBe(modelText);
+    expect(res.reply.match(/2,?000/g)).toHaveLength(1);
   });
 });

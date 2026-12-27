@@ -12,7 +12,7 @@ export interface AuthLayoutProps {
 
 export function AuthLayout({ heading, description, animationKey, children }: AuthLayoutProps) {
   return (
-    <div className="flex flex-col sm:flex-row w-full min-h-screen sm:h-screen sm:min-h-[680px] sm:max-h-[960px] bg-[#FFF8F4] text-[#37304F] overflow-x-hidden sm:overflow-hidden font-sans">
+    <div className="flex flex-col sm:flex-row w-full min-h-[100dvh] sm:h-[100dvh] sm:max-h-[960px] bg-[#FFF8F4] text-[#37304F] overflow-x-hidden sm:overflow-hidden font-sans">
       {/* Left section (55.5%): branding, welcome & 3D clay hero scene */}
       <section className="w-full sm:w-[55.5%] relative flex flex-col justify-between overflow-hidden bg-gradient-to-br from-[#FFF8F4] via-[#FDF3EC] to-[#F7E8DE]">
         <BackgroundRoomLayer />
@@ -50,9 +50,12 @@ export function AuthLayout({ heading, description, animationKey, children }: Aut
       </section>
 
       {/* Right section (44.5%): floating white auth card */}
-      <main className="w-full sm:w-[44.5%] h-full sm:py-4 sm:pr-5 sm:pl-2 flex items-center justify-center relative z-30">
-        <div className="w-full h-full bg-[#FFFFFF] rounded-t-[28px] sm:rounded-[28px] shadow-[-12px_8px_40px_rgba(92,70,122,0.09)] border border-[#F2EBF8]/80 flex flex-col justify-center px-6 sm:px-9 lg:px-12 py-5 sm:py-6 overflow-y-auto">
-          <div key={`card-${animationKey}`} className="twiggy-fade w-full max-w-[390px] mx-auto">
+      <main className="w-full sm:w-[44.5%] sm:h-full sm:py-3.5 sm:pr-5 sm:pl-2 flex items-center justify-center relative z-30">
+        <div className="w-full sm:h-full bg-[#FFFFFF] rounded-t-[28px] sm:rounded-[28px] shadow-[-12px_8px_40px_rgba(92,70,122,0.09)] border border-[#F2EBF8]/80 flex flex-col px-6 sm:px-9 lg:px-12 py-4 sm:py-5 sm:overflow-y-auto">
+          <div
+            key={`card-${animationKey}`}
+            className="twiggy-fade w-full max-w-[390px] mx-auto my-auto"
+          >
             {children}
           </div>
         </div>

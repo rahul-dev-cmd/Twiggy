@@ -1,0 +1,21 @@
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="p" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#DEC9F7" />
+      <stop offset="52%" stop-color="#A77ADB" />
+      <stop offset="100%" stop-color="#7F53BA" />
+    </radialGradient>
+    <radialGradient id="c" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="62%" stop-color="#F2EAFB" />
+      <stop offset="100%" stop-color="#CBB5E8" />
+    </radialGradient>
+  </defs>
+  <circle cx="24" cy="11" r="7.7" fill="url(#p)" />
+  <circle cx="35.3" cy="17.5" r="7.7" fill="url(#p)" />
+  <circle cx="35.3" cy="30.5" r="7.7" fill="url(#p)" />
+  <circle cx="24" cy="37" r="7.7" fill="url(#p)" />
+  <circle cx="12.7" cy="30.5" r="7.7" fill="url(#p)" />
+  <circle cx="12.7" cy="17.5" r="7.7" fill="url(#p)" />
+  <circle cx="24" cy="23.5" r="5.6" fill="url(#c)" />
+</svg>
