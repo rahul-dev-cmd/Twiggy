@@ -5,8 +5,8 @@ import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { AlertCircle, Check, Eye, EyeOff, Lock, Mail, MapPin, User } from 'lucide-react';
 import { CITIES, type City } from '@twiggy/shared';
-import { initiateGoogleOAuth, signup } from '@/lib/auth';
-import { GoogleAuthButton, PrimaryAuthButton } from './AuthButton';
+import { signup } from '@/lib/auth';
+import { PrimaryAuthButton } from './AuthButton';
 import { AuthInput } from './AuthInput';
 import { AuthLayout } from './AuthLayout';
 import { AuthSelect } from './AuthSelect';
@@ -37,7 +37,6 @@ export function SignupForm() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [errors, setErrors] = useState<SignupFieldErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [statusBanner, setStatusBanner] = useState<StatusBannerState | null>(null);
 
   const clearFieldError = (field: keyof SignupFieldErrors) => {
@@ -106,35 +105,13 @@ export function SignupForm() {
     setIsSubmitting(false);
 
     if (result.ok) {
-      router.push('/');
+      router.push('/profile');
       return;
     }
 
     setStatusBanner({
       type: 'error',
       title: 'Could not create account',
-      message: result.message,
-    });
-  };
-
-  const handleGoogleAuth = async () => {
-    setStatusBanner(null);
-    setIsGoogleLoading(true);
-    const result = await initiateGoogleOAuth('signup');
-    setIsGoogleLoading(false);
-
-    if (result.ok) {
-      setStatusBanner({
-        type: 'success',
-        title: 'Redirecting to Google',
-        message: 'Opening Google sign-in...',
-      });
-      return;
-    }
-
-    setStatusBanner({
-      type: result.kind === 'unavailable' ? 'info' : 'error',
-      title: result.kind === 'unavailable' ? 'Google sign-in unavailable' : 'Google sign-in error',
       message: result.message,
     });
   };
@@ -150,7 +127,7 @@ export function SignupForm() {
       }
       animationKey="signup"
     >
-      <div className="text-center mb-3">
+      <div className="text-center mb-3.5">
         <h2 className="text-[24px] md:text-[27px] font-extrabold text-[#37304F] tracking-tight leading-tight">
           Create your account
         </h2>
@@ -297,22 +274,8 @@ export function SignupForm() {
             </div>
             <span className="text-[12px] font-semibold text-[#777181] leading-snug">
               I agree to Twiggy&apos;s{' '}
-              <a
-                href="#terms"
-                onClick={(event) => event.preventDefault()}
-                className="font-extrabold text-[#8F63CE] hover:underline"
-              >
-                Terms &amp; Conditions
-              </a>{' '}
-              and{' '}
-              <a
-                href="#privacy"
-                onClick={(event) => event.preventDefault()}
-                className="font-extrabold text-[#8F63CE] hover:underline"
-              >
-                Privacy Policy
-              </a>
-              .
+              <span className="font-extrabold text-[#8F63CE]">Terms &amp; Conditions</span> and{' '}
+              <span className="font-extrabold text-[#8F63CE]">Privacy Policy</span>.
             </span>
           </label>
           {errors.acceptedTerms && (
@@ -326,22 +289,14 @@ export function SignupForm() {
           )}
         </div>
 
-        <div className="pt-1">
+        <div className="pt-1.5">
           <PrimaryAuthButton isLoading={isSubmitting} compact>
             {isSubmitting ? 'Creating account...' : 'Create account'}
           </PrimaryAuthButton>
         </div>
       </form>
 
-      <div className="relative flex items-center my-3">
-        <div className="flex-grow border-t border-[#EAE3F1]" />
-        <span className="px-4 text-[12.5px] font-bold text-[#777181]">or</span>
-        <div className="flex-grow border-t border-[#EAE3F1]" />
-      </div>
-
-      <GoogleAuthButton onClick={handleGoogleAuth} isLoading={isGoogleLoading} compact />
-
-      <div className="mt-3 text-center text-[13.5px] font-semibold text-[#777181]">
+      <div className="mt-4 text-center text-[13.5px] font-semibold text-[#777181]">
         Already have an account?{' '}
         <Link
           href="/login"

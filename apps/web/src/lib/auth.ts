@@ -1,13 +1,11 @@
 import type { AuthSuccessResponse, City, PublicUser } from '@twiggy/shared';
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000').replace(
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000').replace(
   /\/+$/,
   '',
 );
 
 const AUTH_TOKEN_KEY = 'twiggy_auth_token';
-
-export type AuthIntent = 'login' | 'signup' | 'forgot';
 
 export interface LoginPayload {
   email: string;
@@ -28,9 +26,7 @@ export interface ApiErrorBody {
   issues?: Array<{ path?: string; message?: string }>;
 }
 
-export type AuthResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; kind: 'error' | 'unavailable'; message: string; code?: string };
+export type AuthResult<T> = { ok: true; data: T } | { ok: false; message: string; code?: string };
 
 export function getStoredToken(): string | null {
   if (typeof window === 'undefined') {
@@ -90,19 +86,13 @@ function extractErrorMessage(body: ApiErrorBody | null, fallback: string): strin
   return fallback;
 }
 
-async function postJson<T>(
-  path: string,
-  payload: unknown,
-  options?: { unavailableMessage?: string; bearerToken?: string | null },
-): Promise<AuthResult<T>> {
-  const url = `${API_BASE_URL}${path}`;
+async function postAuthJson<T>(path: string, payload: unknown): Promise<AuthResult<T>> {
   try {
-    const response = await fetch(url, {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        ...(options?.bearerToken ? { Authorization: `Bearer ${options.bearerToken}` } : {}),
       },
       body: JSON.stringify(payload),
     });
@@ -112,25 +102,15 @@ async function postJson<T>(
       if (data === null) {
         return {
           ok: false,
-          kind: 'error',
           message: 'Unexpected response from the server. Please try again.',
         };
       }
       return { ok: true, data };
     }
 
-    if ((response.status === 404 || response.status === 501) && options?.unavailableMessage) {
-      return {
-        ok: false,
-        kind: 'unavailable',
-        message: options.unavailableMessage,
-      };
-    }
-
     const body = await readJsonSafe<ApiErrorBody>(response);
     return {
       ok: false,
-      kind: 'error',
       code: body?.code,
       message: extractErrorMessage(
         body,
@@ -140,14 +120,13 @@ async function postJson<T>(
   } catch {
     return {
       ok: false,
-      kind: 'error',
       message: 'Could not reach the Twiggy server. Please check your connection and try again.',
     };
   }
 }
 
 export async function login(payload: LoginPayload): Promise<AuthResult<AuthSuccessResponse>> {
-  const result = await postJson<AuthSuccessResponse>('/api/auth/login', {
+  const result = await postAuthJson<AuthSuccessResponse>('/api/auth/login', {
     email: payload.email.trim(),
     password: payload.password,
   });
@@ -159,7 +138,7 @@ export async function login(payload: LoginPayload): Promise<AuthResult<AuthSucce
 
 export async function signup(payload: SignupPayload): Promise<AuthResult<AuthSuccessResponse>> {
   // Backend SignupSchema is .strict(): send only { name, email, password, city }.
-  const result = await postJson<AuthSuccessResponse>('/api/auth/signup', {
+  const result = await postAuthJson<AuthSuccessResponse>('/api/auth/signup', {
     name: payload.name.trim(),
     email: payload.email.trim(),
     password: payload.password,
@@ -191,14 +170,12 @@ export async function logout(): Promise<AuthResult<null>> {
     const body = await readJsonSafe<ApiErrorBody>(response);
     return {
       ok: false,
-      kind: 'error',
       code: body?.code,
       message: extractErrorMessage(body, 'Could not complete sign out.'),
     };
   } catch {
     return {
       ok: false,
-      kind: 'error',
       message: 'Signed out locally, but could not reach the Twiggy server.',
     };
   }
@@ -207,7 +184,7 @@ export async function logout(): Promise<AuthResult<null>> {
 export async function getMe(): Promise<AuthResult<PublicUser>> {
   const token = getStoredToken();
   if (!token) {
-    return { ok: false, kind: 'error', code: 'UNAUTHORIZED', message: 'Not signed in.' };
+    return { ok: false, code: 'UNAUTHORIZED', message: 'Not signed in.' };
   }
   try {
     const response = await fetch(`${API_BASE_URL}/api/me`, {
@@ -220,82 +197,23 @@ export async function getMe(): Promise<AuthResult<PublicUser>> {
     if (response.ok) {
       const data = await readJsonSafe<PublicUser>(response);
       if (!data) {
-        return { ok: false, kind: 'error', message: 'Unexpected profile response.' };
+        return { ok: false, message: 'Unexpected profile response.' };
       }
       return { ok: true, data };
+    }
+    if (response.status === 401) {
+      clearStoredToken();
     }
     const body = await readJsonSafe<ApiErrorBody>(response);
     return {
       ok: false,
-      kind: 'error',
       code: body?.code,
       message: extractErrorMessage(body, 'Could not load your profile.'),
     };
   } catch {
     return {
       ok: false,
-      kind: 'error',
       message: 'Could not reach the Twiggy server.',
-    };
-  }
-}
-
-export async function requestPasswordReset(
-  email: string,
-): Promise<AuthResult<{ message?: string }>> {
-  return postJson<{ message?: string }>(
-    '/api/auth/forgot-password',
-    { email: email.trim() },
-    {
-      unavailableMessage:
-        'Password reset is not available yet. Please try again later or create a new account.',
-    },
-  );
-}
-
-export async function initiateGoogleOAuth(
-  intent: AuthIntent,
-): Promise<AuthResult<{ redirectUrl?: string }>> {
-  const url = `${API_BASE_URL}/api/auth/google?intent=${encodeURIComponent(intent)}`;
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-
-    if (response.ok) {
-      const data = await readJsonSafe<{ redirectUrl?: string }>(response);
-      if (data?.redirectUrl && typeof window !== 'undefined') {
-        window.location.assign(data.redirectUrl);
-        return { ok: true, data };
-      }
-      return {
-        ok: false,
-        kind: 'unavailable',
-        message: 'Google sign-in is not configured yet. Please continue with email and password.',
-      };
-    }
-
-    if (response.status === 404 || response.status === 501) {
-      return {
-        ok: false,
-        kind: 'unavailable',
-        message: 'Google sign-in is not available yet. Please continue with email and password.',
-      };
-    }
-
-    const body = await readJsonSafe<ApiErrorBody>(response);
-    return {
-      ok: false,
-      kind: 'error',
-      code: body?.code,
-      message: extractErrorMessage(body, 'Google sign-in could not be started. Please try again.'),
-    };
-  } catch {
-    return {
-      ok: false,
-      kind: 'error',
-      message: 'Could not reach the Twiggy server. Please check your connection and try again.',
     };
   }
 }

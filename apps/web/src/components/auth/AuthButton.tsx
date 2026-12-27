@@ -2,7 +2,6 @@
 
 import type { ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
-import { GoogleIcon } from './GoogleIcon';
 
 export interface PrimaryAuthButtonProps {
   children: ReactNode;
@@ -30,32 +29,6 @@ export function PrimaryAuthButton({
     >
       {isLoading && <Loader2 className="w-5 h-5 animate-spin" />}
       <span>{children}</span>
-    </button>
-  );
-}
-
-export interface GoogleAuthButtonProps {
-  onClick: () => void;
-  isLoading?: boolean;
-  compact?: boolean;
-}
-
-export function GoogleAuthButton({
-  onClick,
-  isLoading = false,
-  compact = false,
-}: GoogleAuthButtonProps) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={isLoading}
-      className={`w-full ${
-        compact ? 'h-[45px]' : 'h-[52px]'
-      } rounded-2xl bg-[#FFFFFF] border-[1.5px] border-[#E8E1ED] text-[#37304F] text-[15px] font-bold shadow-[0_4px_12px_rgba(55,48,79,0.05)] hover:bg-[#FCF9FE] hover:border-[#D5C6E5] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.99] transition-all duration-200 disabled:opacity-70 flex items-center justify-center gap-3 cursor-pointer`}
-    >
-      {isLoading ? <Loader2 className="w-5 h-5 animate-spin text-[#A77ADB]" /> : <GoogleIcon />}
-      <span>Continue with Google</span>
     </button>
   );
 }
