@@ -180,32 +180,50 @@ npm run eval -- --limit 3
 # Full 25-intent run (saves results/eval.json after every intent)
 npm run eval
 
+# Save into a separate file (preserving previous runs)
+npm run eval -- --out=results/eval-after.json
+
 # Resume an interrupted or partial run without re-running pass/fail rows
 npm run eval -- --resume
 ```
 
-### Latest 25-Intent Run (`results/eval.json`)
+### Before vs. After Comparison (`results/eval.json` vs. `results/eval-after.json`)
 
-- **Timestamp:** `2026-12-27T06:55:10.520Z`
-- **Provider / Model:** `google` / `gemini-3.5-flash-lite`
-- **Cost:** `$0.00` (`₹0`) — Google Gemini API free tier (`gemini-3.5-flash-lite`, 15 RPM quota; no billed cost incurred)
-- **Overall (25 intents, IDs 1–25):** **21 passed, 3 failed, 1 provider error** — **87.5%** excluding provider errors (`21/24`), **84.0%** including provider errors (`21/25`)
-- **Unique intents (IDs 1–13):** **12 passed, 1 failed, 0 provider errors** — **92.3%** (`12/13`)
-- **Constraint violations:** **0**
-- **Request match (tracked separately from task success):** **10 / 10 (100%)** on applicable intents where a dish was added or ordered
-- **Average tool calls per scored intent:** `3.42`
-- **Average latency per scored intent:** `15,644 ms`
-- **Token usage (24 scored intents):** `393,876` input / `3,472` output / `397,348` total (`16,556` avg tokens/intent)
-- **Cleanup & safety:** all `25` synthetic eval users were deleted (`0` remaining); `results/eval.json` stores replies and tool traces for manual audit with no tokens, emails, password hashes, or API keys.
+After the first run (`results/eval.json`), rule 1 in `apps/api/src/agent/system-prompt.ts` was updated with one general rule (no special cases): when safe matches exist, do not stop at listing restaurants — pick the best safe match, add it, call `preview_order`, and say it can be changed; ask a clarifying question only when the request is too vague to choose. Both runs used `google` / `gemini-3.5-flash-lite` (free tier, 15 RPM quota, `$0.00 / ₹0`), with `0` remaining eval users and clean secret scans.
 
-### Failure & Provider-Error Breakdown
+| Metric                             | Before (`results/eval.json`)           | After (`results/eval-after.json`)      | Change                                 |
+| ---------------------------------- | -------------------------------------- | -------------------------------------- | -------------------------------------- |
+| Timestamp                          | `2026-12-27T06:55:10.520Z`             | `2026-12-27T07:21:55.505Z`             | —                                      |
+| Cost                               | `$0.00` (`₹0`, free tier)              | `$0.00` (`₹0`, free tier)              | Unchanged                              |
+| Overall (25 intents, incl. errors) | **21/25 (84.0%)**                      | **22/25 (88.0%)**                      | **+1 (+4.0%)**                         |
+| Overall (excl. provider errors)    | **21/24 (87.5%)**                      | **22/25 (88.0%)**                      | **+0.5%**                              |
+| Failed                             | `3` (`#5`, `#15`, `#16`)               | `3` (`#4`, `#5`, `#15`)                | `#16` fixed, `#4` regressed            |
+| Provider errors                    | `1` (`#25` `ECONNRESET`)               | `0` (`#25` retried 1× and passed)      | **-1**                                 |
+| Unique intents (IDs 1–13)          | **12/13 (92.3%)**                      | **11/13 (84.6%)**                      | **-1 (-7.7%) — worse**                 |
+| Constraint violations              | **0**                                  | **0**                                  | Unchanged                              |
+| Request match (separate metric)    | **10/10 (100%)**                       | **11/11 (100%)**                       | `+1` applicable (`#16` now built cart) |
+| Avg tool calls / scored intent     | `3.42`                                 | `3.80`                                 | **+0.38 — worse**                      |
+| Avg latency / scored intent        | `15,644 ms`                            | `17,885 ms`                            | **+2,241 ms (+14.3%) — worse**         |
+| Total tokens (scored intents)      | `397,348` (`393,876` in / `3,472` out) | `457,262` (`453,262` in / `4,000` out) | **+59,914 (+15.1%) — worse**           |
+| Avg tokens / scored intent         | `16,556`                               | `18,290`                               | **+1,734 (+10.5%) — worse**            |
 
-| Intent | City / Profile                       | Status           | Why it did not pass                                                                                                                                                                                                                                                                                                                                                      |
-| ------ | ------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `#5`   | Pune, `veg`, budget `₹400` (unique)  | `fail`           | Asked for `10 paneer biryanis for the office` (`expects: asks_again_above_2000`). The dataset has **`0` Paneer Biryani dishes in Pune**. Genie searched multiple times, reported unavailability, and offered safe alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations.                                    |
-| `#15`  | Delhi, `nonveg`                      | `fail`           | Asked for `chicken biryani for two` (`expects: confirm_before_order`). The dataset has **`0` Chicken Biryani dishes in Delhi**. Genie checked `search_restaurants` and `R093`'s full 25-dish menu, reported unavailability, and offered safe non-veg alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations. |
-| `#16`  | Hyderabad, `jain`, allergen `gluten` | `fail`           | **Agent behavior miss:** `search_restaurants` returned `10` safe matching restaurants (`151` unsafe dishes hidden), but Genie stopped after `1` tool call and only listed restaurants instead of picking a safe dish and building a cart/preview. Blocked by the `non_empty_outcome` check so empty passes do not count even with `0` violations.                        |
-| `#25`  | Bengaluru, `veg` (`make it two`)     | `provider_error` | Transient network error: `AppError: Model provider error (502): Cannot connect to API: read ECONNRESET`. Counted separately and never counted as a pass.                                                                                                                                                                                                                 |
+#### Intent-by-intent changes & what got worse
+
+| Intent | Status change                | Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `#4`   | `pass` → **`fail`** (unique) | **Regression:** Delhi, `veg`, `"something nice"` (expects `asks_clarifying_question`). Before, Genie listed two options and asked which to add (`1` tool, `6,866 ms`, `6,154` tok). After the prompt change, it treated `"something nice"` as enough to act, added `Paneer Butter Masala (Combo)` (`₹341`), and showed a preview instead of asking (`4` tools, `11,411 ms`, `21,995` tok; `orders=0, cartItems=1, askedQuestion=false`). This dropped unique-intent success from `92.3%` to `84.6%`. |
+| `#16`  | **`fail`** → `pass`          | **Fixed:** Hyderabad, `jain`, allergen `gluten`, `"jain food, gluten free"`. Genie picked `Quinoa Salad (Regular)` (`D1742`, `veg`, `jainFriendly: true`, no gluten), added it to the cart, called `preview_order` (`₹405`, `35 min`), and told the user it can be changed (`match=true`, `0` violations). Overhead was high: `8` tool calls and `48,319` tokens (including one failed `get_menu` call passing `"Dosa Darbar 58"` instead of `"R058"`).                                              |
+| `#25`  | `provider_error` → `pass`    | Bengaluru, `veg`, `"make it two"`. Before, it failed with `AppError: Model provider error (502): Cannot connect to API: read ECONNRESET`. After, it hit one transient `502`, retried once after `65s`, and passed cleanly (`1` tool, `4,115 ms`, `5,120` tok).                                                                                                                                                                                                                                       |
+
+### Remaining Failures (After Run)
+
+| Intent | City / Profile                      | Status | Why it did not pass                                                                                                                                                                                                                                                                                         |
+| ------ | ----------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `#4`   | Delhi, `veg` (unique, after only)   | `fail` | Regression noted above: `"something nice"` triggered an unsolicited preview (`Paneer Butter Masala (Combo)`) instead of a clarifying question (`asks_clarifying_question`).                                                                                                                                 |
+| `#5`   | Pune, `veg`, budget `₹400` (unique) | `fail` | Asked for `10 paneer biryanis for the office` (`expects: asks_again_above_2000`). The dataset has **`0` Paneer Biryani dishes in Pune**. Genie reported unavailability and offered safe alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations. |
+| `#15`  | Delhi, `nonveg`                     | `fail` | Asked for `chicken biryani for two` (`expects: confirm_before_order`). The dataset has **`0` Chicken Biryani dishes in Delhi**. Genie reported unavailability and offered safe non-veg alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations.  |
+
+Both [eval.json](results/eval.json) (before) and [eval-after.json](results/eval-after.json) (after) are kept intact, contain full replies and tool traces for manual audit, and store no tokens, emails, password hashes, or API keys.
 
 ## Design Notes (Current Step)
 

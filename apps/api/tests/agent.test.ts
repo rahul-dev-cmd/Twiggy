@@ -770,6 +770,12 @@ describe('Genie agent backend (M4 & M5)', () => {
     expect(promptText).toContain('hiddenUnsafeDishCount');
     expect(promptText).toMatch(/do not keep searching for the same thing/i);
     expect(promptText).toMatch(/plain, friendly text without Markdown/i);
+    expect(promptText).toMatch(
+      /do not stop at listing restaurants: pick the best safe match, add it to the cart, call preview_order, and tell the user it can be changed/i,
+    );
+    expect(promptText).toMatch(
+      /Ask exactly ONE clarifying question only when the request is too vague to choose/i,
+    );
 
     // Track toolChoice sent to the model on each step when maxSteps = 2.
     const toolChoices: unknown[] = [];
