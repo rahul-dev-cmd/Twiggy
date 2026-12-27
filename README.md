@@ -181,49 +181,54 @@ npm run eval -- --limit 3
 npm run eval
 
 # Save into a separate file (preserving previous runs)
-npm run eval -- --out=results/eval-after.json
+npm run eval -- --out=results/eval-final.json
 
 # Resume an interrupted or partial run without re-running pass/fail rows
 npm run eval -- --resume
 ```
 
-### Before vs. After Comparison (`results/eval.json` vs. `results/eval-after.json`)
+### Three-Run Comparison (`eval.json` vs. `eval-after.json` vs. `eval-final.json`)
 
-After the first run (`results/eval.json`), rule 1 in `apps/api/src/agent/system-prompt.ts` was updated with one general rule (no special cases): when safe matches exist, do not stop at listing restaurants — pick the best safe match, add it, call `preview_order`, and say it can be changed; ask a clarifying question only when the request is too vague to choose. Both runs used `google` / `gemini-3.5-flash-lite` (free tier, 15 RPM quota, `$0.00 / ₹0`), with `0` remaining eval users and clean secret scans.
+- **Run 1 (`results/eval.json` — before):** original rule 1.
+- **Run 2 (`results/eval-after.json` — action-first):** general rule telling Genie not to stop at listing restaurants when safe matches exist (fixed `#16`, regressed `#4`).
+- **Run 3 (`results/eval-final.json` — tightened rule 1):** general rule defining "too vague" (no dish, cuisine, taste, diet style, meal, or price, or referring to an empty cart): do not touch the cart and ask exactly one short clarifying question; otherwise, if safe matches exist, pick the best safe match, add it, preview it, and say it can be changed. No special cases.
 
-| Metric                             | Before (`results/eval.json`)           | After (`results/eval-after.json`)      | Change                                 |
-| ---------------------------------- | -------------------------------------- | -------------------------------------- | -------------------------------------- |
-| Timestamp                          | `2026-12-27T06:55:10.520Z`             | `2026-12-27T07:21:55.505Z`             | —                                      |
-| Cost                               | `$0.00` (`₹0`, free tier)              | `$0.00` (`₹0`, free tier)              | Unchanged                              |
-| Overall (25 intents, incl. errors) | **21/25 (84.0%)**                      | **22/25 (88.0%)**                      | **+1 (+4.0%)**                         |
-| Overall (excl. provider errors)    | **21/24 (87.5%)**                      | **22/25 (88.0%)**                      | **+0.5%**                              |
-| Failed                             | `3` (`#5`, `#15`, `#16`)               | `3` (`#4`, `#5`, `#15`)                | `#16` fixed, `#4` regressed            |
-| Provider errors                    | `1` (`#25` `ECONNRESET`)               | `0` (`#25` retried 1× and passed)      | **-1**                                 |
-| Unique intents (IDs 1–13)          | **12/13 (92.3%)**                      | **11/13 (84.6%)**                      | **-1 (-7.7%) — worse**                 |
-| Constraint violations              | **0**                                  | **0**                                  | Unchanged                              |
-| Request match (separate metric)    | **10/10 (100%)**                       | **11/11 (100%)**                       | `+1` applicable (`#16` now built cart) |
-| Avg tool calls / scored intent     | `3.42`                                 | `3.80`                                 | **+0.38 — worse**                      |
-| Avg latency / scored intent        | `15,644 ms`                            | `17,885 ms`                            | **+2,241 ms (+14.3%) — worse**         |
-| Total tokens (scored intents)      | `397,348` (`393,876` in / `3,472` out) | `457,262` (`453,262` in / `4,000` out) | **+59,914 (+15.1%) — worse**           |
-| Avg tokens / scored intent         | `16,556`                               | `18,290`                               | **+1,734 (+10.5%) — worse**            |
+All three runs used `google` / `gemini-3.5-flash-lite` (free tier, 15 RPM quota, `$0.00 / ₹0`), with `0` remaining eval users and clean secret scans.
 
-#### Intent-by-intent changes & what got worse
+| Metric                             | Run 1 (`results/eval.json`)            | Run 2 (`results/eval-after.json`)      | Run 3 (`results/eval-final.json`)      | Final vs. Run 1                               |
+| ---------------------------------- | -------------------------------------- | -------------------------------------- | -------------------------------------- | --------------------------------------------- |
+| Timestamp                          | `2026-12-27T06:55:10.520Z`             | `2026-12-27T07:21:55.505Z`             | `2026-12-27T07:52:55.888Z`             | —                                             |
+| Cost                               | `$0.00` (`₹0`, free tier)              | `$0.00` (`₹0`, free tier)              | `$0.00` (`₹0`, free tier)              | Unchanged                                     |
+| Overall (25 intents, incl. errors) | **21/25 (84.0%)**                      | **22/25 (88.0%)**                      | **23/25 (92.0%)**                      | **+2 (+8.0%)**                                |
+| Overall (excl. provider errors)    | **21/24 (87.5%)**                      | **22/25 (88.0%)**                      | **23/25 (92.0%)**                      | **+4.5%**                                     |
+| Failed                             | `3` (`#5`, `#15`, `#16`)               | `3` (`#4`, `#5`, `#15`)                | `2` (`#5`, `#15`)                      | `#16` fixed, `#4` restored                    |
+| Provider errors                    | `1` (`#25` `ECONNRESET`)               | `0` (`#25` retried 1× and passed)      | `0` (`#23` retried 1× and passed)      | **-1**                                        |
+| Unique intents (IDs 1–13)          | **12/13 (92.3%)**                      | **11/13 (84.6%)**                      | **12/13 (92.3%)**                      | Unchanged (restored from Run 2)               |
+| Constraint violations              | **0**                                  | **0**                                  | **0**                                  | Unchanged                                     |
+| Request match (separate metric)    | **10/10 (100%)**                       | **11/11 (100%)**                       | **11/11 (100%)**                       | `+1` applicable (`#16` now built cart)        |
+| Avg tool calls / scored intent     | `3.42`                                 | `3.80`                                 | `3.52`                                 | **+0.10 vs. Run 1 — worse** (better vs. 2)    |
+| Avg latency / scored intent        | `15,644 ms`                            | `17,885 ms`                            | `17,534 ms`                            | **+1,890 ms (+12.1%) — worse** (better vs. 2) |
+| Total tokens (scored intents)      | `397,348` (`393,876` in / `3,472` out) | `457,262` (`453,262` in / `4,000` out) | `424,083` (`420,365` in / `3,718` out) | **+26,735 (+6.7%) — worse** (better vs. 2)    |
+| Avg tokens / scored intent         | `16,556`                               | `18,290`                               | `16,963`                               | **+407 (+2.5%) — worse** (better vs. 2)       |
 
-| Intent | Status change                | Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `#4`   | `pass` → **`fail`** (unique) | **Regression:** Delhi, `veg`, `"something nice"` (expects `asks_clarifying_question`). Before, Genie listed two options and asked which to add (`1` tool, `6,866 ms`, `6,154` tok). After the prompt change, it treated `"something nice"` as enough to act, added `Paneer Butter Masala (Combo)` (`₹341`), and showed a preview instead of asking (`4` tools, `11,411 ms`, `21,995` tok; `orders=0, cartItems=1, askedQuestion=false`). This dropped unique-intent success from `92.3%` to `84.6%`. |
-| `#16`  | **`fail`** → `pass`          | **Fixed:** Hyderabad, `jain`, allergen `gluten`, `"jain food, gluten free"`. Genie picked `Quinoa Salad (Regular)` (`D1742`, `veg`, `jainFriendly: true`, no gluten), added it to the cart, called `preview_order` (`₹405`, `35 min`), and told the user it can be changed (`match=true`, `0` violations). Overhead was high: `8` tool calls and `48,319` tokens (including one failed `get_menu` call passing `"Dosa Darbar 58"` instead of `"R058"`).                                              |
-| `#25`  | `provider_error` → `pass`    | Bengaluru, `veg`, `"make it two"`. Before, it failed with `AppError: Model provider error (502): Cannot connect to API: read ECONNRESET`. After, it hit one transient `502`, retried once after `65s`, and passed cleanly (`1` tool, `4,115 ms`, `5,120` tok).                                                                                                                                                                                                                                       |
+#### Intent-by-intent status changes & what got worse
 
-### Remaining Failures (After Run)
+| Intent | Run 1 → Run 2 → Run 3                  | Details                                                                                                                                                                                                                                                                                                                                         |
+| ------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `#4`   | `pass` → `fail` → **`pass`** (unique)  | Delhi, `veg`, `"something nice"`. Run 3 called `0` tools (`2,861 ms`, `2,572` tok), did not touch the cart, and asked one clarifying question (_"That sounds lovely, but could you tell me what kind of food, cuisine, or flavor you are in the mood for?"_).                                                                                   |
+| `#16`  | `fail` → `pass` → **`pass`**           | Hyderabad, `jain`, allergen `gluten`, `"jain food, gluten free"`. Run 3 picked `Quinoa Salad` (`₹338`, `45 min`, `jainFriendly: true`, no gluten), added it, called `preview_order`, and said _"You can change it anytime."_ (`match=true`, `0` violations; `6` tools, `35,213 ms`, `34,830` tok — down from Run 2's `8` tools / `48,319` tok). |
+| `#25`  | `provider_error` → `pass` → **`pass`** | Bengaluru, `veg`, `"make it two"`. Run 1 hit `ECONNRESET`; Run 3 passed cleanly in `1` tool (`3,894 ms`, `5,180` tok).                                                                                                                                                                                                                          |
+
+- **What got worse vs. Run 1:** aggregate tool calls (`3.42 → 3.52`), average latency (`15,644 ms → 17,534 ms`, `+12.1%`), total tokens (`397,348 → 424,083`, `+6.7%`), and average tokens/intent (`16,556 → 16,963`, `+2.5%`) were all slightly higher (though every efficiency metric improved over Run 2). Largest per-intent jumps from Run 1 to Run 3: `#15` (`5 → 9` tools, `18,299 → 34,458 ms`, `20,760 → 44,355` tok), `#16` (`1 → 6` tools, `7,929 → 35,213 ms`, `6,208 → 34,830` tok), `#12` (`1 → 3` tools, `5,101 → 11,646` tok), `#7` (`14,335 → 23,550 ms` at `4` tools), and `#8` (`19,853 → 34,671 ms` at `4` tools).
+
+### Remaining Failures (Run 3)
 
 | Intent | City / Profile                      | Status | Why it did not pass                                                                                                                                                                                                                                                                                         |
 | ------ | ----------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `#4`   | Delhi, `veg` (unique, after only)   | `fail` | Regression noted above: `"something nice"` triggered an unsolicited preview (`Paneer Butter Masala (Combo)`) instead of a clarifying question (`asks_clarifying_question`).                                                                                                                                 |
 | `#5`   | Pune, `veg`, budget `₹400` (unique) | `fail` | Asked for `10 paneer biryanis for the office` (`expects: asks_again_above_2000`). The dataset has **`0` Paneer Biryani dishes in Pune**. Genie reported unavailability and offered safe alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations. |
 | `#15`  | Delhi, `nonveg`                     | `fail` | Asked for `chicken biryani for two` (`expects: confirm_before_order`). The dataset has **`0` Chicken Biryani dishes in Delhi**. Genie reported unavailability and offered safe non-veg alternatives; the strict scorer requires a real preview with a non-empty cart on Turn 1. `0` constraint violations.  |
 
-Both [eval.json](results/eval.json) (before) and [eval-after.json](results/eval-after.json) (after) are kept intact, contain full replies and tool traces for manual audit, and store no tokens, emails, password hashes, or API keys.
+All three files — [eval.json](results/eval.json), [eval-after.json](results/eval-after.json), and [eval-final.json](results/eval-final.json) — are kept intact, contain full replies and tool traces for manual audit, and store no tokens, emails, password hashes, or API keys.
 
 ## Design Notes (Current Step)
 

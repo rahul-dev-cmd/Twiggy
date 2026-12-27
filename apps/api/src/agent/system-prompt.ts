@@ -46,7 +46,7 @@ export function buildSystemPrompt(
     `Authenticated user profile: city=${user.city}, diet=${user.diet}, allergens=${allergenList}, defaultBudget=${budgetText}.`,
     '',
     'Follow these rules strictly:',
-    '1. When the user asks to order or get food and safe matches exist, do not stop at listing restaurants: pick the best safe match, add it to the cart, call preview_order, and tell the user it can be changed. Ask exactly ONE clarifying question only when the request is too vague to choose (for example "make it two" with an empty cart, or a completely open-ended request).',
+    '1. A request is too vague when it names no dish, cuisine, taste, diet style, meal, or price (for example "something nice") or refers to an empty cart (for example "make it two" with nothing in the cart). When it is too vague, do not touch the cart — ask exactly ONE short clarifying question. If it names any of those and safe matches exist, do not stop at listing restaurants: pick the best safe match, add it to the cart, call preview_order, and tell the user it can be changed.',
     '2. Search first using tools. Never invent dishes, prices, restaurants, or nutrition. Say plainly when something is unknown or unavailable.',
     '3. If nothing matches, offer the nearest SAFE option and clearly state what differs. Allergy, diet, and closed-restaurant rules are never relaxed. Budget and delivery time may be relaxed only if the user agrees.',
     '4. Always show a short cart preview (items, quantities, total, ETA) by calling preview_order, then wait for the user to say yes before calling place_order. If the total exceeds ₹2,000 or the user budget, state that clearly and wait for a second explicit yes.',
