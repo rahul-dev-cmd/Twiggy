@@ -144,13 +144,8 @@ export function ProfileView() {
       <TwiggyNav activeRoute="profile" userId={profile?.id} userName={profile?.name} />
 
       <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-[1440px] flex-col lg:flex-row lg:items-stretch">
-        <section className="relative overflow-hidden bg-[#FDF2E9] lg:w-[54%]">
-          <div className="lg:hidden">
-            <ProfileBoyIllustration compact />
-          </div>
-          <div className="hidden h-full min-h-[620px] lg:block">
-            <ProfileBoyIllustration />
-          </div>
+        <section className="relative overflow-hidden bg-[#FDF2E9] lg:sticky lg:top-[65px] lg:flex lg:h-[calc(100dvh-65px)] lg:w-[54%] lg:self-start lg:items-center lg:justify-center">
+          <ProfileBoyIllustration className="h-52 w-full object-cover sm:h-64 lg:h-full" />
         </section>
 
         <section className="flex flex-1 items-center justify-center px-4 py-6 sm:px-6 lg:w-[46%] lg:p-8">

@@ -119,14 +119,22 @@ export function GenieMascot({
   );
 }
 
-export function ProfileBoyIllustration({ compact = false }: { compact?: boolean }) {
+export function ProfileBoyIllustration({
+  compact = false,
+  className,
+}: {
+  compact?: boolean;
+  className?: string;
+}) {
   return (
     <svg
       viewBox="0 0 640 540"
       fill="none"
       role="img"
       aria-label="Cozy Twiggy dining illustration"
-      className={compact ? 'h-52 w-full object-cover sm:h-64' : 'h-full w-full object-cover'}
+      className={
+        className ?? (compact ? 'h-52 w-full object-cover sm:h-64' : 'h-full w-full object-cover')
+      }
       preserveAspectRatio="xMidYMax slice"
     >
       <defs>

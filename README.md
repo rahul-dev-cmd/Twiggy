@@ -1,40 +1,114 @@
 # Twiggy Genie
 
-Monorepo (npm workspaces) for the Twiggy commerce API, MCP server, and Genie web app.
+AI food-ordering assistant built around a shared Express commerce service layer, a stateless Streamable HTTP MCP server (`/mcp`), and a streaming Next.js Genie web app (`apps/web`).
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the Mermaid system diagram, Prisma data model, confirmation-flow sequence diagram, guardrail locations, ask-vs.-act logic, and trade-offs.
+
+## Live Links & Test Logins
+
+- **Web App (Vercel):** `[ADD LIVE VERCEL URL]` _(not stored in repo)_
+- **API & Health (Render):** `[ADD LIVE RENDER URL]` (`GET /health`) _(not stored in repo)_
+- **Remote MCP Endpoint:** `[ADD LIVE RENDER URL]/mcp` _(Streamable HTTP, `Authorization: Bearer <token>`)_
+- **GitHub Repository:** `[ADD PUBLIC GITHUB REPO URL]`
+
+### Test Logins (Live App)
+
+No default user accounts are pre-seeded in `apps/api/prisma/seed.ts` (the seed script loads only the `120` restaurants and `3,000` dishes).
+
+- **Web app login:** `[ADD VERIFIED LIVE TEST EMAIL / PASSWORD — or sign up directly at /signup]`
+- **Automated / MCP testing:** mint an isolated test user (`isEval: true`, cannot log in via `/api/auth/login`) with `POST /api/eval/token` (example below).
+
+## Feature Status
+
+| Requirement                                                    | Status               | Notes                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **M1** Auth & profile (`signup`, `login`, `logout`, `/api/me`) | **Done**             | Argon2 password hashes, SHA-256 opaque bearer tokens, 6 cities, 4 diets, 7 allergens, `defaultBudget`, per-user isolation. _(Forgot-password reset and Google OAuth are intentionally not built and removed from the UI.)_                                                                                                                              |
+| **M2** Commerce API & lifecycle simulator                      | **Done**             | Search filters, dish-level ETA (`haversine` at `24 km/h`, min `5 min`), closed-restaurant rules, server-priced cart, timestamp-driven `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` + idempotent `CANCELLED`.                                                                                                                          |
+| **M3** Stateless Streamable HTTP MCP server (`/mcp`)           | **Done**             | Exact 8 tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), typed Zod input/output schemas, `enableJsonResponse: true`, `401` with `WWW-Authenticate`, `405` on `GET`/`DELETE`, token-hashed rate limit, `untrustedText` isolation.                                    |
+| **M4** Genie agent (`POST /api/chat`)                          | **Done**             | Vercel AI SDK adapter (`openrouter` \| `groq` \| `google`), connects strictly via `/mcp`, multi-turn edits (`mode="add" \| "set"`, `0` removes), clarifying question rule, mandatory preview + explicit yes before ordering, plain-text replies without Markdown.                                                                                       |
+| **M5** Guardrails in code                                      | **Done**             | Pure safety checks in `services/guardrails.ts` enforced on search, cart writes, and inside the `placeOrder` DB transaction (allergens, diet, closed restaurant, single-restaurant cart, quantity/line limits, `> ₹2,000` & over-budget confirmations, single-use `confirmationId` + `cartHash`, confirmation gate in code, prompt-injection isolation). |
+| **M6** End-to-end eval harness & report                        | **Done**             | `npm run eval` runs 25 intents end to end against real DB + `/mcp` + LLM (`results/eval.json`, `results/eval-after.json`, `results/eval-final.json`).                                                                                                                                                                                                   |
+| **G1** Streaming replies + readable tool-call trace            | **Done**             | SSE `text-delta`, `tool-call`, `tool-result`, `cart-updated`, `preview-ready`, `order-placed`, `error`, `done`, rendered as status pills in `apps/web`.                                                                                                                                                                                                 |
+| **G2** Preference memory from past orders                      | **Not built**        | No `"your usual"` or past-order preference engine exists.                                                                                                                                                                                                                                                                                               |
+| **G3** Live order tracking pushed into chat (SSE/WebSocket)    | **Not built (push)** | Active orders refresh via client-side HTTP polling every `5s` (`GET /api/orders/:id`), not server push.                                                                                                                                                                                                                                                 |
+| **Bonus:** Hinglish ordering / confirmations                   | **Partial**          | `isExplicitYes` recognizes common Hinglish confirmations (`"haan"`, `"kar do"`, `"theek hai"`, `"sahi hai"`, `"bhej do"`) and rejects mixed yes+edit replies.                                                                                                                                                                                           |
+| **Bonus:** Voice ordering                                      | **Not built**        | Text chat only.                                                                                                                                                                                                                                                                                                                                         |
+| **Bonus:** Group orders                                        | **Not built**        | Single-user carts only.                                                                                                                                                                                                                                                                                                                                 |
+| **Bonus:** Time-of-day / weather suggestions                   | **Not built**        | Not implemented.                                                                                                                                                                                                                                                                                                                                        |
 
 ## Structure
 
 - `packages/shared` — Shared Zod schemas, enums, city-centre coordinates, and constants
-- `apps/api` — Express API, Prisma schema, repeatable seed script, and (next steps) REST + `/mcp`
-- `apps/web` — Next.js App Router web app for Genie
+- `apps/api` — Express API, Prisma schema, repeatable seed script, REST routes, stateless `/mcp` server, Genie agent, tests, and M6 eval harness
+- `apps/web` — Next.js App Router web app (`/login`, `/signup`, `/profile`, `/chat`, `/` redirect)
 - `data/twiggy_genie_v1` — Original dataset (`R001`–`R120`, `D0001`–`D3000`, `intents.json`)
+- `results/` — Saved M6 eval runs (`eval.json`, `eval-after.json`, `eval-final.json`)
+- `scripts/` — Live smoke checks (`mcp-smoke.mjs`, `agent-smoke.mjs`)
 
 ## Local Setup
 
-1. Install dependencies:
+1. Install dependencies (Node `>= 20`):
    ```bash
    npm install
    ```
-2. Copy environment variables and fill in your Neon Postgres `DATABASE_URL`:
+2. Copy environment variables and fill in your Neon Postgres `DATABASE_URL` plus LLM provider key/model:
    ```bash
    cp .env.example .env
    ```
-3. Generate Prisma client, apply migrations, and seed the database (repeatable):
+3. Generate Prisma client, apply migrations, and seed the database (repeatable — `120` restaurants, `3,000` dishes):
    ```bash
    npm run db:generate
    npm run db:migrate
    npm run db:seed
    ```
-4. Start the API and web app:
+4. Build shared types and start the API (`http://localhost:4000`) and web app (`http://localhost:3000`):
    ```bash
    npm run build:shared
    npm run dev:api
    npm run dev:web
    ```
-5. Check API health:
+5. Check API health and run verification:
    ```bash
    curl http://localhost:4000/health
+   npm run format:check
+   npm run lint
+   npm run typecheck
+   npm test
    ```
+
+## Environment Variables (`.env.example`)
+
+All secrets live exclusively in environment variables (`.env` and `.env.*` are gitignored; only `.env.example` is tracked).
+
+| Variable                           | Default in `.env.example` | Purpose                                                                                           |
+| ---------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                     | placeholder               | Neon Postgres connection string (required).                                                       |
+| `NODE_ENV`                         | `"development"`           | `development`, `test`, or `production`.                                                           |
+| `PORT`                             | `"4000"`                  | Express server port.                                                                              |
+| `CORS_ORIGIN`                      | `"http://localhost:3000"` | Comma-separated allowed browser origins.                                                          |
+| `MCP_ALLOWED_ORIGINS`              | `""`                      | Extra comma-separated origins allowed on `/mcp` (e.g. `http://localhost:6274` for MCP Inspector). |
+| `MCP_INTERNAL_URL`                 | `""`                      | Override loopback `/mcp` URL used by Genie (defaults to `http://127.0.0.1:<PORT>/mcp`).           |
+| `TRUST_PROXY`                      | `"0"`                     | Reverse-proxy hop count (`1` on Render; defaults to `1` in `production`, `0` otherwise).          |
+| `AUTH_TOKEN_TTL_DAYS`              | `"7"`                     | Expiry for signup/login bearer tokens.                                                            |
+| `EVAL_TOKEN_TTL_HOURS`             | `"72"`                    | Expiry for `POST /api/eval/token` tokens.                                                         |
+| `EVAL_RATE_LIMIT_MAX`              | `"300"`                   | Max `POST /api/eval/token` calls per 15m per IP.                                                  |
+| `MCP_RATE_LIMIT_MAX`               | `"600"`                   | Max `/mcp` calls per 15m keyed by token hash (IP fallback).                                       |
+| `CHAT_RATE_LIMIT_MAX`              | `"60"`                    | Max `POST /api/chat` calls per 15m keyed by token hash (IP fallback).                             |
+| `CONFIRMATION_TTL_MINUTES`         | `"5"`                     | `OrderConfirmation` lifetime in minutes.                                                          |
+| `ORDER_STAGE_PLACED_SEC`           | `"30"`                    | Seconds in `PLACED` before `ACCEPTED`.                                                            |
+| `ORDER_STAGE_ACCEPTED_SEC`         | `"60"`                    | Seconds in `ACCEPTED` before `PREPARING`.                                                         |
+| `ORDER_STAGE_PREPARING_SEC`        | `"120"`                   | Seconds in `PREPARING` before `OUT_FOR_DELIVERY`.                                                 |
+| `ORDER_STAGE_OUT_FOR_DELIVERY_SEC` | `"120"`                   | Seconds in `OUT_FOR_DELIVERY` before `DELIVERED`.                                                 |
+| `AGENT_PROVIDER`                   | `"openrouter"`            | LLM provider: `openrouter`, `groq`, or `google`.                                                  |
+| `AGENT_MODEL`                      | `""`                      | Model id (e.g. `gemini-3.5-flash-lite` for `google`).                                             |
+| `OPENROUTER_API_KEY`               | `""`                      | API key when `AGENT_PROVIDER=openrouter`.                                                         |
+| `GROQ_API_KEY`                     | `""`                      | API key when `AGENT_PROVIDER=groq`.                                                               |
+| `GOOGLE_GENERATIVE_AI_API_KEY`     | `""`                      | API key when `AGENT_PROVIDER=google`.                                                             |
+| `AGENT_PRICE_INPUT_PER_MTOK`       | `""`                      | Optional USD per 1M input tokens for estimated cost fallback.                                     |
+| `AGENT_PRICE_OUTPUT_PER_MTOK`      | `""`                      | Optional USD per 1M output tokens for estimated cost fallback.                                    |
+| `AGENT_MAX_STEPS`                  | `"10"`                    | Max tool/LLM steps per turn (final step disables tools).                                          |
+| `AGENT_TIMEOUT_MS`                 | `"45000"`                 | Per-turn agent abort timeout in ms.                                                               |
+| `NEXT_PUBLIC_API_URL`              | `"http://localhost:4000"` | Public API base URL consumed by `apps/web`.                                                       |
 
 ## Auth, Profile, and Eval Token Endpoints
 
@@ -230,9 +304,9 @@ All three runs used `google` / `gemini-3.5-flash-lite` (free tier, 15 RPM quota,
 
 All three files — [eval.json](results/eval.json), [eval-after.json](results/eval-after.json), and [eval-final.json](results/eval-final.json) — are kept intact, contain full replies and tool traces for manual audit, and store no tokens, emails, password hashes, or API keys.
 
-## Design Notes (Current Step)
+## Design Notes
 
-- **Eval users (`POST /api/eval/token`):** The brief's eval contract accepts only `{ diet, allergens, city, budget }`. When that endpoint is added, it will create a fresh `User` with a synthetic unique email, an unusable password hash, and a fixed city-centre `lat`/`lng` from `CITY_CENTERS` in `@twiggy/shared` (mean coordinates of the 20 seeded restaurants in each city). Unknown cities are rejected.
+- **Eval users (`POST /api/eval/token`):** Implemented in `AuthService.createEvalUserAndToken`. Creates a fresh `User` (`isEval: true`) with a synthetic unique email, an unusable argon2 password hash (so eval accounts cannot log in via `/api/auth/login`), and fixed city-centre `lat`/`lng` from `CITY_CENTERS` in `@twiggy/shared` (mean coordinates of the 20 seeded restaurants in each city). Unknown cities are rejected.
 - **City-centre coordinates (`CITY_CENTERS`):**
   - Bengaluru: `12.96801, 77.58710`
   - Mumbai: `19.05897, 72.87822`
@@ -242,6 +316,16 @@ All three files — [eval.json](results/eval.json), [eval-after.json](results/ev
   - Chennai: `13.06893, 80.27467`
 - **Dataset integrity:** Raw restaurant descriptions (including the 8 prompt-injection strings) are seeded untouched so runtime guardrails can be tested against real untrusted data. `spice_level` allows `0..5` to match the actual dataset. Duplicate dish names inside a restaurant are kept as separate rows keyed by `dish.id`.
 - **High-value orders (>₹2,000):** Evaluated against the actual order total in server code. `confirmHighValue` must never be set automatically; without it, `place_order` rejects and asks the caller to confirm with the user first.
+
+## AI Usage Log
+
+Full task-by-task log lives in [AI_USAGE.md](AI_USAGE.md). Summary of milestones built with AI assistance (Dec 21–27, 2026):
+
+- **2026-12-21:** Analyzed dataset, wrote `AGENTS.md` / `BRIEF.md`, scaffolded monorepo, Prisma schema, seed script, `/health`, and Render/Vercel deploy instructions.
+- **2026-12-23:** Applied initial Neon migration, optimized repeatable bulk seed, implemented auth/profile/eval-token APIs (`argon2`, SHA-256 tokens, rate limits), and built Commerce API + pure guardrails (M2 & M5).
+- **2026-12-24:** Fixed concurrent `placeOrder` race caught by live Neon smoke test; built stateless Streamable HTTP `/mcp` server (exact 8 tools), SDK tests, and smoke script (M3).
+- **2026-12-25–26:** Built Genie agent backend (`openrouter` \| `groq` \| `google` adapter, server-side `Conversation` model, deterministic confirmation gate, SSE `/api/chat`), compacted MCP outputs, added rate-limit retry, relaxed optional tool schemas, final-step text-only guarantee, and empty-reply fallback (M4 & M5).
+- **2026-12-27:** Built Next.js `/login`, `/signup`, `/profile`, `/chat` UI aligned strictly to API contracts, plain-text chat polish, `OrderPlacedModal`, favicon, M6 eval harness with 3-run prompt iteration (`results/eval.json`, `results/eval-after.json`, `results/eval-final.json`), and documentation (`ARCHITECTURE.md` & `README.md`).
 
 ## Deploy API on Render
 
@@ -257,11 +341,12 @@ All three files — [eval.json](results/eval.json), [eval-after.json](results/ev
    - `NODE_ENV=production`
    - `DATABASE_URL=<your Neon Postgres connection string>`
    - `CORS_ORIGIN=https://<your-vercel-domain>.vercel.app`
-   - `TRUST_PROXY=1` (API sits behind Render's proxy so rate limiting sees each client IP; defaults to `1` in production)
+   - `TRUST_PROXY=1` (API sits behind Render's proxy so IP rate limiting sees each client IP; defaults to `1` in production)
    - `EVAL_TOKEN_TTL_HOURS=72` (optional; defaults to `72`)
    - `EVAL_RATE_LIMIT_MAX=300` (optional; max `POST /api/eval/token` requests per 15 min per IP; defaults to `300`)
-   - `MCP_RATE_LIMIT_MAX=600` (optional; max `/mcp` requests per 15 min per IP; defaults to `600`)
+   - `MCP_RATE_LIMIT_MAX=600` (optional; max `/mcp` requests per 15 min keyed by bearer token hash; defaults to `600`)
    - `MCP_ALLOWED_ORIGINS=` (optional comma-separated extra browser origins allowed on `/mcp`, e.g. `http://localhost:6274` for MCP Inspector)
+   - `AGENT_PROVIDER`, `AGENT_MODEL`, and the matching provider API key (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or `GOOGLE_GENERATIVE_AI_API_KEY`)
 6. Run the seed once from Render Shell (or locally pointing at the Neon `DATABASE_URL`):
    ```bash
    npm run db:seed
