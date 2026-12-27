@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { PrismaClient } from '@prisma/client';
-import { resolveAgentModelFromEnv } from '../agent/model.js';
+import { resolveAgentModelFromEnv, resolveBackupAgentModelFromEnv } from '../agent/model.js';
 import { runAgentTurn } from '../agent/run-agent-turn.js';
 import { createApp } from '../app.js';
 import { loadEnv } from '../config/env.js';
@@ -231,6 +231,7 @@ async function main(): Promise<void> {
   const options = parseCliArgs(process.argv.slice(2));
   const env = loadEnv();
   const model = resolveAgentModelFromEnv(env);
+  const backupModel = resolveBackupAgentModelFromEnv(env);
   if (!model) {
     throw new Error(
       `Agent model is not configured (AGENT_PROVIDER=${env.AGENT_PROVIDER}, AGENT_MODEL="${env.AGENT_MODEL}").`,
@@ -280,6 +281,7 @@ async function main(): Promise<void> {
     orderService,
     conversationStore,
     resolveAgentModel: () => model,
+    resolveBackupAgentModel: () => backupModel,
     mcpInternalUrl: 'http://127.0.0.1:0/mcp',
     agentMaxSteps: env.AGENT_MAX_STEPS,
     agentTimeoutMs: env.AGENT_TIMEOUT_MS,
@@ -352,6 +354,7 @@ async function main(): Promise<void> {
             conversationStore,
             mcpUrl,
             model,
+            backupModel,
             user: evalUser,
             bearerToken: token,
             message: intent.text,
@@ -397,6 +400,7 @@ async function main(): Promise<void> {
               conversationStore,
               mcpUrl,
               model,
+              backupModel,
               user: evalUser,
               bearerToken: token,
               conversationId: t1.conversationId,
@@ -436,6 +440,7 @@ async function main(): Promise<void> {
                 conversationStore,
                 mcpUrl,
                 model,
+                backupModel,
                 user: evalUser,
                 bearerToken: token,
                 conversationId: t1.conversationId,

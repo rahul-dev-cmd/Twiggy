@@ -1,4 +1,4 @@
-import { resolveAgentModelFromEnv } from './agent/model.js';
+import { resolveAgentModelFromEnv, resolveBackupAgentModelFromEnv } from './agent/model.js';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { checkDatabaseHealth, disconnectPrisma, getPrisma } from './db/client.js';
@@ -35,6 +35,7 @@ const orderService = new OrderService(commerceStore, {
 });
 
 const agentModel = resolveAgentModelFromEnv(env);
+const backupAgentModel = resolveBackupAgentModelFromEnv(env);
 
 const app = createApp({
   corsOrigins: env.corsOrigins,
@@ -48,6 +49,7 @@ const app = createApp({
   orderService,
   conversationStore,
   resolveAgentModel: () => agentModel,
+  resolveBackupAgentModel: () => backupAgentModel,
   mcpInternalUrl: env.mcpInternalUrl,
   agentMaxSteps: env.AGENT_MAX_STEPS,
   agentTimeoutMs: env.AGENT_TIMEOUT_MS,

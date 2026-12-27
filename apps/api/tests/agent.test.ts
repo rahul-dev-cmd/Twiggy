@@ -10,6 +10,7 @@ import {
 } from '../src/agent/mcp-tools.js';
 import {
   EMPTY_REPLY_FALLBACK,
+  FRIENDLY_PROVIDER_ERROR_MESSAGE,
   runAgentTurn,
   wrapModelWithRateLimitRetry,
 } from '../src/agent/run-agent-turn.js';
@@ -513,6 +514,8 @@ describe('Genie agent backend (M4 & M5)', () => {
       const body = await res.text();
       expect(body).toContain('event: error');
       expect(body).toContain('AGENT_RATE_LIMITED');
+      expect(body).toContain(FRIENDLY_PROVIDER_ERROR_MESSAGE);
+      expect(body).not.toContain('Rate limit reached');
       expect(body).not.toContain('event: done');
       expect(body).not.toContain(fakeKey);
 
@@ -778,12 +781,14 @@ describe('Genie agent backend (M4 & M5)', () => {
       /do not stop at listing restaurants: pick the best safe match, add it to the cart, call preview_order, and tell the user it can be changed/i,
     );
 
-    // Track toolChoice sent to the model on each step when maxSteps = 2.
+    // Track tools and toolChoice sent to the model on each step when maxSteps = 2.
     const toolChoices: unknown[] = [];
+    const toolsCounts: number[] = [];
     let step = 0;
     const textOnlyFinalModel = new MockLanguageModelV4({
       doStream: async (options) => {
         toolChoices.push(options.toolChoice);
+        toolsCounts.push(Array.isArray(options.tools) ? options.tools.length : 0);
         step += 1;
         if (step === 1) {
           return { stream: toolCallStream('search_restaurants', { query: 'prawn curry' }) };
@@ -801,8 +806,10 @@ describe('Genie agent backend (M4 & M5)', () => {
       maxSteps: 2,
     });
     expect(toolChoices).toHaveLength(2);
-    expect(toolChoices[0]).not.toEqual({ type: 'none' });
-    expect(toolChoices[1]).toEqual({ type: 'none' });
+    expect(toolsCounts[0]).toBeGreaterThan(0);
+    // Final step must send zero tools rather than relying on toolChoice: 'none'.
+    expect(toolsCounts[1]).toBe(0);
+    expect(toolChoices[1]).not.toEqual({ type: 'none' });
     expect(finalStepRes.reply).toContain('shellfish allergy');
 
     // Empty reply emits the exact fallback message as a normal text-delta (no error).
@@ -874,5 +881,217 @@ describe('Genie agent backend (M4 & M5)', () => {
     });
     expect(res.reply).toBe(modelText);
     expect(res.reply.match(/2,?000/g)).toHaveLength(1);
+  });
+
+  it('retries once (tool-free after cart mutation) on the tool-choice-none 502 error, falls back to backup, shows a friendly message when all fail, and keeps the confirmation gate blocking place_order', async () => {
+    const rawBugMessage = 'Model response contained a tool call even though tool choice was none';
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { baseUrl, mcpUrl, conversationDb, commerceDb } = await startServer();
+      const { token, user } = await createEvalUserAndToken(baseUrl, {
+        diet: 'veg',
+        allergens: [],
+        city: 'Bengaluru',
+        budget: 1000,
+      });
+      const safeDish = commerceDb
+        .getAllDishes()
+        .find((d) => d.restaurantId === 'R001' && d.vegType === 'veg' && d.allergens.length === 0)!;
+      commerceDb.setDishPrice(safeDish.id, 200);
+
+      // Turn 1: establish a valid pending preview so we can prove a failed cart edit invalidates it.
+      const t1 = await runAgentTurn({
+        conversationStore: conversationDb.store,
+        mcpUrl,
+        model: makeScriptedModel([
+          () => toolCallStream('add_to_cart', { dishId: safeDish.id, quantity: 1 }),
+          () => toolCallStream('preview_order', {}),
+          () => textStream('Preview ready.'),
+        ]),
+        user,
+        bearerToken: token,
+        message: 'add and preview',
+        maxSteps: 5,
+      });
+      const oldConfId = t1.pendingPreview!.confirmationId;
+
+      // Case A: primary fails right after add_to_cart; retry succeeds tool-free without double-adding.
+      const retryToolCounts: number[] = [];
+      let caseAStep = 0;
+      const caseAModel = new MockLanguageModelV4({
+        doStream: async (options) => {
+          retryToolCounts.push(Array.isArray(options.tools) ? options.tools.length : 0);
+          caseAStep += 1;
+          if (caseAStep === 1) {
+            return { stream: toolCallStream('add_to_cart', { dishId: safeDish.id, quantity: 1 }) };
+          }
+          if (caseAStep === 2) {
+            return {
+              stream: simulateReadableStream({
+                chunks: [
+                  { type: 'stream-start' as const, warnings: [] },
+                  {
+                    type: 'error' as const,
+                    error: Object.assign(new Error(rawBugMessage), { statusCode: 502 }),
+                  },
+                ],
+              }),
+            };
+          }
+          return { stream: textStream('Updated your cart. Would you like a fresh preview?') };
+        },
+      });
+      const caseARes = await runAgentTurn({
+        conversationStore: conversationDb.store,
+        mcpUrl,
+        model: caseAModel,
+        user,
+        bearerToken: token,
+        conversationId: t1.conversationId,
+        message: 'add one more',
+        maxSteps: 2,
+      });
+      expect(caseAStep).toBe(3);
+      expect(retryToolCounts).toEqual([8, 0, 0]);
+      expect(caseARes.reply).toContain('fresh preview');
+      expect(caseARes.pendingPreview).toBeNull();
+      // Cart must contain quantity 2 (1 from T1 + 1 from Case A), never 3.
+      expect((await commerceDb.store.findCartByUserId(user.id))?.items[0]?.quantity).toBe(2);
+
+      // Case B: primary retry fails too, backup provider succeeds tool-free.
+      let caseBPrimaryCalls = 0;
+      let caseBBackupToolCount = -1;
+      const caseBPrimary = new MockLanguageModelV4({
+        doStream: async () => {
+          caseBPrimaryCalls += 1;
+          if (caseBPrimaryCalls === 1) {
+            return { stream: toolCallStream('add_to_cart', { dishId: safeDish.id, quantity: 1 }) };
+          }
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: 'stream-start' as const, warnings: [] },
+                {
+                  type: 'error' as const,
+                  error: Object.assign(new Error(rawBugMessage), { statusCode: 502 }),
+                },
+              ],
+            }),
+          };
+        },
+      });
+      const caseBBackup = new MockLanguageModelV4({
+        doStream: async (options) => {
+          caseBBackupToolCount = Array.isArray(options.tools) ? options.tools.length : 0;
+          return { stream: textStream('Recovered via backup model.') };
+        },
+      });
+      const caseBRes = await runAgentTurn({
+        conversationStore: conversationDb.store,
+        mcpUrl,
+        model: caseBPrimary,
+        backupModel: caseBBackup,
+        user,
+        bearerToken: token,
+        conversationId: t1.conversationId,
+        message: 'add one more',
+        maxSteps: 2,
+      });
+      expect(caseBPrimaryCalls).toBe(3); // step 1 add + step 2 error + 1 retry error
+      expect(caseBBackupToolCount).toBe(0);
+      expect(caseBRes.reply).toBe('Recovered via backup model.');
+      expect((await commerceDb.store.findCartByUserId(user.id))?.items[0]?.quantity).toBe(3);
+
+      // Case C: create a new preview, then make add_to_cart succeed and ALL provider attempts fail.
+      const tPreview = await runAgentTurn({
+        conversationStore: conversationDb.store,
+        mcpUrl,
+        model: makeScriptedModel([
+          () => toolCallStream('preview_order', {}),
+          () => textStream('Preview ready again.'),
+        ]),
+        user,
+        bearerToken: token,
+        conversationId: t1.conversationId,
+        message: 'preview again',
+        maxSteps: 3,
+      });
+      const activeConfBeforeFailure = tPreview.pendingPreview!.confirmationId;
+      expect(activeConfBeforeFailure).not.toBe(oldConfId);
+
+      let failPrimaryCalls = 0;
+      let failBackupCalls = 0;
+      const alwaysFailAfterAdd = new MockLanguageModelV4({
+        doStream: async () => {
+          failPrimaryCalls += 1;
+          if (failPrimaryCalls === 1) {
+            return { stream: toolCallStream('add_to_cart', { dishId: safeDish.id, quantity: 1 }) };
+          }
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: 'stream-start' as const, warnings: [] },
+                {
+                  type: 'error' as const,
+                  error: Object.assign(new Error(rawBugMessage), { statusCode: 502 }),
+                },
+              ],
+            }),
+          };
+        },
+      });
+      const alwaysFailBackup = new MockLanguageModelV4({
+        doStream: async () => {
+          failBackupCalls += 1;
+          throw Object.assign(new Error('Backup 502 failure'), { statusCode: 502 });
+        },
+      });
+
+      await expect(
+        runAgentTurn({
+          conversationStore: conversationDb.store,
+          mcpUrl,
+          model: alwaysFailAfterAdd,
+          backupModel: alwaysFailBackup,
+          user,
+          bearerToken: token,
+          conversationId: t1.conversationId,
+          message: 'add one more',
+          maxSteps: 2,
+        }),
+      ).rejects.toMatchObject({
+        code: 'AGENT_PROVIDER_ERROR',
+        statusCode: 502,
+        message: FRIENDLY_PROVIDER_ERROR_MESSAGE,
+      });
+      expect(failPrimaryCalls).toBe(3); // initial add + step 2 error + 1 retry
+      expect(failBackupCalls).toBe(1);
+      expect(FRIENDLY_PROVIDER_ERROR_MESSAGE).not.toContain(rawBugMessage);
+
+      // Confirmation gate state in DB must be cleared (never stale) and zero orders placed.
+      const savedAfterFail = await conversationDb.store.findByIdForUser(t1.conversationId, user.id);
+      expect(savedAfterFail?.pendingConfirmationId).toBeNull();
+      expect(savedAfterFail?.lastCartMutationAt).not.toBeNull();
+      expect((await commerceDb.store.listOrdersForUser(user.id, 1, 10)).orders).toHaveLength(0);
+
+      // Subsequent "yes" trying place_order with the old confirmationId must still be blocked.
+      const followUp = await runAgentTurn({
+        conversationStore: conversationDb.store,
+        mcpUrl,
+        model: makeScriptedModel([
+          () => toolCallStream('place_order', { confirmationId: activeConfBeforeFailure }),
+          () => textStream('Blocked — please preview again.'),
+        ]),
+        user,
+        bearerToken: token,
+        conversationId: t1.conversationId,
+        message: 'yes',
+        maxSteps: 3,
+      });
+      expect(followUp.toolTrace[0]?.blockedByGate).toBe(true);
+      expect((await commerceDb.store.listOrdersForUser(user.id, 1, 10)).orders).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

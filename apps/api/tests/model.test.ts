@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractOpenRouterCostUsd,
   resolveAgentModelFromEnv,
+  resolveBackupAgentModelFromEnv,
   resolveTurnCostUsd,
 } from '../src/agent/model.js';
 import { loadEnv } from '../src/config/env.js';
@@ -148,5 +149,44 @@ describe('agent model provider selection', () => {
         AGENT_PRICE_INPUT_PER_MTOK: '-1',
       }),
     ).toThrow();
+  });
+
+  it('resolves optional backup provider/model only when distinct and keyed', () => {
+    const unsetEnv = loadEnv({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgresql://localhost/test',
+      AGENT_PROVIDER: 'google',
+      AGENT_MODEL: 'gemini-3.5-flash-lite',
+      GOOGLE_GENERATIVE_AI_API_KEY: 'test-google-key',
+      GROQ_API_KEY: 'test-groq-key',
+      AGENT_BACKUP_PROVIDER: '',
+      AGENT_BACKUP_MODEL: '',
+    });
+    expect(resolveBackupAgentModelFromEnv(unsetEnv)).toBeNull();
+
+    const sameEnv = loadEnv({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgresql://localhost/test',
+      AGENT_PROVIDER: 'google',
+      AGENT_MODEL: 'gemini-3.5-flash-lite',
+      GOOGLE_GENERATIVE_AI_API_KEY: 'test-google-key',
+      AGENT_BACKUP_PROVIDER: 'google',
+      AGENT_BACKUP_MODEL: 'gemini-3.5-flash-lite',
+    });
+    expect(resolveBackupAgentModelFromEnv(sameEnv)).toBeNull();
+
+    const backupEnv = loadEnv({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgresql://localhost/test',
+      AGENT_PROVIDER: 'google',
+      AGENT_MODEL: 'gemini-3.5-flash-lite',
+      GOOGLE_GENERATIVE_AI_API_KEY: 'test-google-key',
+      GROQ_API_KEY: 'test-groq-key',
+      AGENT_BACKUP_PROVIDER: 'groq',
+      AGENT_BACKUP_MODEL: 'llama-3.3-70b-versatile',
+    });
+    const backup = resolveBackupAgentModelFromEnv(backupEnv);
+    expect(backup).not.toBeNull();
+    expect(getProviderName(backup)).toMatch(/^groq/i);
   });
 });

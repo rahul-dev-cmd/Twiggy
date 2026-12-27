@@ -26,13 +26,18 @@ import type {
 
 const MAX_STORED_MESSAGES = 40;
 const MAX_RATE_LIMIT_RETRY_AFTER_MS = 30_000;
+const MUTATING_TOOLS = new Set(['add_to_cart', 'preview_order', 'place_order', 'cancel_order']);
+
 export const EMPTY_REPLY_FALLBACK =
   "I couldn't finish that request. Could you rephrase or narrow it down?";
+export const FRIENDLY_PROVIDER_ERROR_MESSAGE =
+  'Genie hit a temporary snag reaching the AI service. Nothing was ordered — please try again in a moment.';
 
 export interface RunAgentTurnParams {
   conversationStore: ConversationStore;
   mcpUrl: string;
   model: LanguageModel;
+  backupModel?: LanguageModel | null;
   user: PublicUser;
   bearerToken: string;
   conversationId?: string;
@@ -45,6 +50,20 @@ export interface RunAgentTurnParams {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   onEvent?: (event: AgentEvent) => void;
   mcpClientFactory?: (params: { mcpUrl: string; bearerToken: string }) => Promise<McpClientLike>;
+}
+
+export interface RetryBudget {
+  used: boolean;
+}
+
+class InStreamProviderError extends Error {
+  readonly rawError: unknown;
+
+  constructor(rawError: unknown) {
+    super('In-stream provider error');
+    this.name = 'InStreamProviderError';
+    this.rawError = rawError;
+  }
 }
 
 function toPendingState(record: ConversationRecord): PendingPreviewState | null {
@@ -106,19 +125,64 @@ function extractTextDelta(part: unknown): string | null {
   return null;
 }
 
-export function isRateLimitError(err: unknown): boolean {
-  const statusCode =
-    typeof err === 'object' &&
+function getErrorStatusCode(err: unknown): number {
+  return typeof err === 'object' &&
     err !== null &&
     'statusCode' in err &&
     typeof (err as { statusCode: unknown }).statusCode === 'number'
-      ? (err as { statusCode: number }).statusCode
-      : 0;
-  const rawMessage = err instanceof Error ? err.message : '';
+    ? (err as { statusCode: number }).statusCode
+    : 0;
+}
+
+function getErrorName(err: unknown): string {
+  return err instanceof Error ? err.name : '';
+}
+
+function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : '';
+}
+
+export function isRateLimitError(err: unknown): boolean {
+  const statusCode = getErrorStatusCode(err);
+  const rawMessage = getErrorMessage(err);
   return (
     statusCode === 429 ||
-    /rate.?limit|tokens per minute|\btpm\b|rate_limit_exceeded/i.test(rawMessage)
+    /rate.?limit|tokens per minute|\btpm\b|rate_limit_exceeded|quota/i.test(rawMessage)
   );
+}
+
+export function isToolCallFormatError(err: unknown): boolean {
+  const name = getErrorName(err);
+  if (
+    name === 'NoSuchToolError' ||
+    name === 'InvalidToolInputError' ||
+    name === 'AI_NoSuchToolError' ||
+    name === 'AI_InvalidToolInputError'
+  ) {
+    return true;
+  }
+  const rawMessage = getErrorMessage(err);
+  return /tool call even though tool choice was none|tool_use_failed|invalid_tool_call|no.?such.?tool|invalid.?tool.?input|malformed tool|failed to parse tool|tool.?call.*(invalid|schema|format|parse|fail)/i.test(
+    rawMessage,
+  );
+}
+
+export function isTransientProviderError(err: unknown): boolean {
+  const statusCode = getErrorStatusCode(err);
+  const rawMessage = getErrorMessage(err);
+  return (
+    statusCode === 500 ||
+    statusCode === 502 ||
+    statusCode === 503 ||
+    statusCode === 504 ||
+    /econnreset|etimedout|econnrefused|cannot connect|high demand|overloaded|bad gateway|service unavailable/i.test(
+      rawMessage,
+    )
+  );
+}
+
+export function isRecoverableProviderError(err: unknown): boolean {
+  return isRateLimitError(err) || isToolCallFormatError(err) || isTransientProviderError(err);
 }
 
 function parseHeaderSecondsToMs(value: string): number | null {
@@ -172,13 +236,28 @@ function defaultAbortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
   });
 }
 
+function canRetryImmediately(err: unknown, retryState: RetryBudget): number | false {
+  if (retryState.used || !isRecoverableProviderError(err)) {
+    return false;
+  }
+  if (isRateLimitError(err)) {
+    const retryAfterMs = extractRetryAfterMs(err);
+    if (retryAfterMs !== null && retryAfterMs > MAX_RATE_LIMIT_RETRY_AFTER_MS) {
+      return false;
+    }
+    return retryAfterMs ?? 0;
+  }
+  return 0;
+}
+
 /**
- * Wraps a V4 LanguageModel so rate-limit failures with retry-after <= 30s wait and retry
- * once per step (without re-running earlier tool calls).
+ * Wraps a V4 LanguageModel so recoverable doStream failures (502/503/504, tool-call format
+ * errors, and 429 rate limits with retry-after <= 30s) retry at most once per turn.
  */
 export function wrapModelWithRateLimitRetry(
   model: LanguageModel,
   sleep: (ms: number, signal?: AbortSignal) => Promise<void> = defaultAbortableSleep,
+  retryState: RetryBudget = { used: false },
 ): LanguageModel {
   if (typeof model !== 'object' || model === null || !('doStream' in model)) {
     return model;
@@ -195,13 +274,12 @@ export function wrapModelWithRateLimitRetry(
           try {
             return await originalDoStream(options);
           } catch (err: unknown) {
-            const retryAfterMs = extractRetryAfterMs(err);
-            if (
-              isRateLimitError(err) &&
-              retryAfterMs !== null &&
-              retryAfterMs <= MAX_RATE_LIMIT_RETRY_AFTER_MS
-            ) {
-              await sleep(retryAfterMs, options.abortSignal);
+            const waitMs = canRetryImmediately(err, retryState);
+            if (waitMs !== false) {
+              retryState.used = true;
+              if (waitMs > 0) {
+                await sleep(waitMs, options.abortSignal);
+              }
               return await originalDoStream(options);
             }
             throw err;
@@ -213,36 +291,48 @@ export function wrapModelWithRateLimitRetry(
   });
 }
 
-function sanitizeProviderError(err: unknown): {
-  code: string;
+function classifyProviderErrorForClient(err: unknown): {
+  code: 'AGENT_RATE_LIMITED' | 'AGENT_PROVIDER_ERROR';
   statusCode: number;
-  message: string;
+  reason: string;
 } {
-  const statusCode =
-    typeof err === 'object' &&
-    err !== null &&
-    'statusCode' in err &&
-    typeof (err as { statusCode: unknown }).statusCode === 'number'
-      ? (err as { statusCode: number }).statusCode
-      : 502;
-  const rawMessage = err instanceof Error ? err.message : 'Model provider returned an error.';
-  // Strip any API keys, bearer tokens, or auth headers before surfacing or logging.
-  const cleaned = rawMessage
-    .replace(/(gsk_|sk-|Bearer\s+)[A-Za-z0-9._-]+/gi, '[REDACTED]')
-    .slice(0, 400);
-
-  if (statusCode === 429 || /rate.?limit|tokens per minute|\btpm\b/i.test(cleaned)) {
-    return {
-      code: 'AGENT_RATE_LIMITED',
-      statusCode: 429,
-      message: `Model provider rate limit reached: ${cleaned}`,
-    };
+  const statusCode = getErrorStatusCode(err);
+  if (isRateLimitError(err)) {
+    return { code: 'AGENT_RATE_LIMITED', statusCode: 429, reason: 'rate_limit' };
   }
-  return {
-    code: 'AGENT_PROVIDER_ERROR',
-    statusCode: 502,
-    message: `Model provider error (${statusCode}): ${cleaned}`,
-  };
+  if (isToolCallFormatError(err)) {
+    return { code: 'AGENT_PROVIDER_ERROR', statusCode: 502, reason: 'tool_call_format' };
+  }
+  if (
+    statusCode === 503 ||
+    /high demand|overloaded|service unavailable/i.test(getErrorMessage(err))
+  ) {
+    return { code: 'AGENT_PROVIDER_ERROR', statusCode: 503, reason: 'service_unavailable' };
+  }
+  return { code: 'AGENT_PROVIDER_ERROR', statusCode: 502, reason: 'provider_error' };
+}
+
+function hasSuccessfulMutation(toolTrace: ToolTraceEntry[]): boolean {
+  return toolTrace.some((entry) => !entry.isError && MUTATING_TOOLS.has(entry.toolName));
+}
+
+function buildPostMutationContinuationNote(
+  toolTrace: ToolTraceEntry[],
+  stateRef: AgentConversationStateRef,
+): string {
+  const summaryLines = toolTrace
+    .filter((entry) => !entry.isError)
+    .map((entry) => `- ${entry.toolName} succeeded`)
+    .slice(-10);
+  const previewLine = stateRef.pending
+    ? `Active preview total: ₹${stateRef.pending.totalAmount} (awaiting user confirmation before ordering).`
+    : 'No active preview is ready yet; no order has been placed unless place_order succeeded above.';
+  return [
+    'Previous tool steps completed before a temporary provider error:',
+    ...summaryLines,
+    previewLine,
+    'Write a short, plain, friendly reply summarizing what was done and the next step (for example, ask the user if they want a preview or changes). Do not invent dishes or prices, and do not claim an order was placed unless place_order succeeded.',
+  ].join('\n');
 }
 
 function toModelMessages(history: StoredChatMessage[], userMessage: string): ModelMessage[] {
@@ -254,12 +344,28 @@ function toModelMessages(history: StoredChatMessage[], userMessage: string): Mod
   return messages;
 }
 
+function clearedPendingFields() {
+  return {
+    pendingConfirmationId: null,
+    pendingCartHash: null,
+    pendingTotalAmount: null,
+    pendingRequiresHighValue: false,
+    pendingRequiresOverBudget: false,
+    pendingHighValueDisclosed: false,
+    pendingOverBudgetDisclosed: false,
+    pendingFirstYesAt: null,
+    pendingExpiresAt: null,
+    pendingCreatedAt: null,
+  };
+}
+
 /**
  * Runs one Genie agent turn independently of Express (reused by POST /api/chat and M6 evals).
  * Connects strictly to our own /mcp endpoint using the user's bearer token.
  */
 export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgentTurnResult> {
   const now = params.now ?? (() => new Date());
+  const sleep = params.sleep ?? defaultAbortableSleep;
   const turnStartedAt = now();
   const emit = params.onEvent ?? (() => {});
   const toolTrace: ToolTraceEntry[] = [];
@@ -278,6 +384,7 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
     conversation = await params.conversationStore.create(params.user.id);
   }
 
+  const initialLastCartMutationMs = conversation.lastCartMutationAt?.getTime() ?? null;
   const stateRef: AgentConversationStateRef = {
     lastCartMutationAt: conversation.lastCartMutationAt,
     pending: toPendingState(conversation),
@@ -292,6 +399,9 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
     bearerToken: params.bearerToken,
   });
 
+  const retryBudget: RetryBudget = { used: false };
+  let emittedAnyText = false;
+
   try {
     const tools = await buildAgentToolsFromMcp({
       mcpClient,
@@ -304,46 +414,165 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
       emit,
     });
 
-    const messages = toModelMessages(conversation.messages, params.message);
+    const baseMessages = toModelMessages(conversation.messages, params.message);
 
-    const streamResult = streamText({
-      model: wrapModelWithRateLimitRetry(params.model, params.sleep),
-      system: buildSystemPrompt(params.user, {
-        pending: stateRef.pending,
-        lastCartMutationAt: stateRef.lastCartMutationAt,
-        now: turnStartedAt,
-      }),
-      messages,
-      tools,
-      maxRetries: 0,
-      stopWhen: stepCountIs(params.maxSteps),
-      // Reserve the final allowed step for text only so the model must write an answer.
-      prepareStep: ({ stepNumber }) =>
-        stepNumber >= params.maxSteps - 1 ? { toolChoice: 'none' } : undefined,
-      abortSignal: params.abortSignal,
-      // Suppress AI SDK's default console.error dump so raw provider errors never print secrets.
-      onError: () => {},
-    });
+    const runStreamAttempt = async (options: {
+      model: LanguageModel;
+      allowTools: boolean;
+      extraSystemNote: string | null;
+      wrapWithRetry: boolean;
+    }) => {
+      const system = [
+        buildSystemPrompt(params.user, {
+          pending: stateRef.pending,
+          lastCartMutationAt: stateRef.lastCartMutationAt,
+          now: turnStartedAt,
+        }),
+        ...(options.extraSystemNote ? ['', options.extraSystemNote] : []),
+      ].join('\n');
 
-    let reply = '';
-    for await (const part of streamResult.fullStream) {
-      if (
-        typeof part === 'object' &&
-        part !== null &&
-        (part as { type?: unknown }).type === 'error'
-      ) {
-        const providerErr = sanitizeProviderError((part as { error?: unknown }).error);
+      const activeModel = options.wrapWithRetry
+        ? wrapModelWithRateLimitRetry(options.model, sleep, retryBudget)
+        : options.model;
+
+      // On forced text-only attempts, omit `tools` completely so the model cannot emit a tool call.
+      const streamResult = streamText({
+        model: activeModel,
+        system,
+        messages: baseMessages,
+        ...(options.allowTools
+          ? {
+              tools,
+              stopWhen: stepCountIs(params.maxSteps),
+              // Remove all active tools on the final step instead of toolChoice: 'none'
+              // (which still leaves function declarations in @ai-sdk/google requests).
+              prepareStep: ({ stepNumber }) =>
+                stepNumber >= params.maxSteps - 1 ? { activeTools: [] } : undefined,
+            }
+          : {
+              stopWhen: stepCountIs(1),
+            }),
+        maxRetries: 0,
+        abortSignal: params.abortSignal,
+        // Suppress AI SDK's default console.error dump so raw provider errors never print secrets.
+        onError: () => {},
+      });
+
+      let reply = '';
+      let needSeparator = emittedAnyText;
+      for await (const part of streamResult.fullStream) {
+        if (
+          typeof part === 'object' &&
+          part !== null &&
+          (part as { type?: unknown }).type === 'error'
+        ) {
+          throw new InStreamProviderError((part as { error?: unknown }).error);
+        }
+        const delta = extractTextDelta(part);
+        if (delta && delta.length > 0) {
+          const text = needSeparator ? `\n\n${delta}` : delta;
+          needSeparator = false;
+          emittedAnyText = true;
+          reply += text;
+          emit({ type: 'text-delta', text });
+        }
+      }
+
+      const [totalUsage, providerMetadata] = await Promise.all([
+        streamResult.totalUsage,
+        streamResult.providerMetadata,
+      ]);
+
+      return { reply, totalUsage, providerMetadata };
+    };
+
+    let completed: Awaited<ReturnType<typeof runStreamAttempt>>;
+    try {
+      completed = await runStreamAttempt({
+        model: params.model,
+        allowTools: true,
+        extraSystemNote: null,
+        wrapWithRetry: true,
+      });
+    } catch (firstErr: unknown) {
+      const rawErr = firstErr instanceof InStreamProviderError ? firstErr.rawError : firstErr;
+      if (params.abortSignal?.aborted || !isRecoverableProviderError(rawErr)) {
+        throw firstErr;
+      }
+
+      const mutatedBeforeError = hasSuccessfulMutation(toolTrace);
+      const extraSystemNote = mutatedBeforeError
+        ? buildPostMutationContinuationNote(toolTrace, stateRef)
+        : null;
+      const waitMs = canRetryImmediately(rawErr, retryBudget);
+
+      let recovered: Awaited<ReturnType<typeof runStreamAttempt>> | null = null;
+      let lastRawErr: unknown = rawErr;
+
+      // Retry primary once if step-level retry wasn't already consumed.
+      if (waitMs !== false) {
+        retryBudget.used = true;
+        try {
+          if (waitMs > 0) {
+            await sleep(waitMs, params.abortSignal);
+          }
+          recovered = await runStreamAttempt({
+            model: params.model,
+            allowTools: !mutatedBeforeError,
+            extraSystemNote,
+            wrapWithRetry: false,
+          });
+        } catch (retryErr: unknown) {
+          lastRawErr = retryErr instanceof InStreamProviderError ? retryErr.rawError : retryErr;
+        }
+      }
+
+      // Fall back once to the backup provider if configured and primary still failed.
+      if (!recovered && params.backupModel && !params.abortSignal?.aborted) {
+        const backupMutated = hasSuccessfulMutation(toolTrace);
+        const backupNote = backupMutated
+          ? buildPostMutationContinuationNote(toolTrace, stateRef)
+          : null;
+        try {
+          recovered = await runStreamAttempt({
+            model: params.backupModel,
+            allowTools: !backupMutated,
+            extraSystemNote: backupNote,
+            wrapWithRetry: false,
+          });
+        } catch (backupErr: unknown) {
+          lastRawErr = backupErr instanceof InStreamProviderError ? backupErr.rawError : backupErr;
+        }
+      }
+
+      if (!recovered) {
+        const classified = classifyProviderErrorForClient(lastRawErr);
         console.error(
-          `Agent stream provider error: ${providerErr.code} (${providerErr.statusCode})`,
+          `Agent provider error: ${classified.code} (${classified.statusCode}) [${classified.reason}]`,
         );
-        throw new AppError(providerErr.statusCode, providerErr.code, providerErr.message);
+
+        // Keep confirmation gate consistent with any cart/preview mutation completed before failure.
+        const cartMutatedThisTurn =
+          (stateRef.lastCartMutationAt?.getTime() ?? null) !== initialLastCartMutationMs;
+        if (
+          cartMutatedThisTurn ||
+          stateRef.createdPreviewThisTurn ||
+          stateRef.secondConfirmRequestedThisTurn
+        ) {
+          await params.conversationStore.save(conversation.id, params.user.id, {
+            messages: conversation.messages,
+            lastCartMutationAt: stateRef.lastCartMutationAt,
+            ...clearedPendingFields(),
+          });
+        }
+
+        throw new AppError(classified.statusCode, classified.code, FRIENDLY_PROVIDER_ERROR_MESSAGE);
       }
-      const delta = extractTextDelta(part);
-      if (delta && delta.length > 0) {
-        reply += delta;
-        emit({ type: 'text-delta', text: delta });
-      }
+
+      completed = recovered;
     }
+
+    let reply = completed.reply;
 
     // Guarantee clear server-generated disclosure when a preview exceeds ₹2,000 or budget.
     if (stateRef.createdPreviewThisTurn && stateRef.pending) {
@@ -383,15 +612,20 @@ export async function runAgentTurn(params: RunAgentTurnParams): Promise<RunAgent
       emit({ type: 'text-delta', text: EMPTY_REPLY_FALLBACK });
     }
 
-    const totalUsage = await streamResult.totalUsage;
-    const providerMetadata = await streamResult.providerMetadata;
-
-    const inputTokens = typeof totalUsage?.inputTokens === 'number' ? totalUsage.inputTokens : null;
+    const inputTokens =
+      typeof completed.totalUsage?.inputTokens === 'number'
+        ? completed.totalUsage.inputTokens
+        : null;
     const outputTokens =
-      typeof totalUsage?.outputTokens === 'number' ? totalUsage.outputTokens : null;
-    const totalTokens = typeof totalUsage?.totalTokens === 'number' ? totalUsage.totalTokens : null;
+      typeof completed.totalUsage?.outputTokens === 'number'
+        ? completed.totalUsage.outputTokens
+        : null;
+    const totalTokens =
+      typeof completed.totalUsage?.totalTokens === 'number'
+        ? completed.totalUsage.totalTokens
+        : null;
     const { costUsd, costEstimated } = resolveTurnCostUsd(
-      extractOpenRouterCostUsd(providerMetadata),
+      extractOpenRouterCostUsd(completed.providerMetadata),
       inputTokens,
       outputTokens,
       params.pricing,

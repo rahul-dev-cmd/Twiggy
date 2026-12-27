@@ -35,6 +35,7 @@ export interface AppDeps {
   orderService: OrderService;
   conversationStore: ConversationStore;
   resolveAgentModel?: () => LanguageModel | null;
+  resolveBackupAgentModel?: () => LanguageModel | null;
   mcpInternalUrl?: string;
   agentMaxSteps?: number;
   agentTimeoutMs?: number;
@@ -106,6 +107,7 @@ export function createApp(deps: AppDeps): Express {
       rateLimiter: limiters.chatLimiter,
       conversationStore: deps.conversationStore,
       resolveModel: deps.resolveAgentModel ?? (() => null),
+      resolveBackupModel: deps.resolveBackupAgentModel ?? (() => null),
       mcpUrl: deps.mcpInternalUrl ?? 'http://127.0.0.1:4000/mcp',
       maxSteps: deps.agentMaxSteps ?? 10,
       timeoutMs: deps.agentTimeoutMs ?? 45_000,

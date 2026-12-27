@@ -20,6 +20,7 @@ export interface ChatRouterDeps {
   rateLimiter: RequestHandler;
   conversationStore: ConversationStore;
   resolveModel: () => LanguageModel | null;
+  resolveBackupModel?: () => LanguageModel | null;
   mcpUrl: string;
   maxSteps: number;
   timeoutMs: number;
@@ -105,6 +106,7 @@ export function createChatRouter(deps: ChatRouterDeps): Router {
           conversationStore: deps.conversationStore,
           mcpUrl: deps.mcpUrl,
           model,
+          backupModel: deps.resolveBackupModel?.() ?? null,
           user: req.user,
           bearerToken,
           conversationId: input.conversationId,

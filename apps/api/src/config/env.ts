@@ -25,10 +25,15 @@ const EnvSchema = z.object({
   ORDER_STAGE_PREPARING_SEC: z.coerce.number().int().min(1).max(3600).default(120),
   ORDER_STAGE_OUT_FOR_DELIVERY_SEC: z.coerce.number().int().min(1).max(3600).default(120),
   AGENT_PROVIDER: z.enum(['openrouter', 'groq', 'google']).default('openrouter'),
+  AGENT_BACKUP_PROVIDER: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.enum(['openrouter', 'groq', 'google']).optional(),
+  ),
   OPENROUTER_API_KEY: z.string().optional().default(''),
   GROQ_API_KEY: z.string().optional().default(''),
   GOOGLE_GENERATIVE_AI_API_KEY: z.string().optional().default(''),
   AGENT_MODEL: z.string().optional().default(''),
+  AGENT_BACKUP_MODEL: z.string().optional().default(''),
   AGENT_PRICE_INPUT_PER_MTOK: z.preprocess(
     (v) => (v === '' || v === undefined ? undefined : v),
     z.coerce.number().finite().min(0).max(10_000).optional(),
@@ -46,6 +51,7 @@ export type AppEnv = Omit<
   | 'TRUST_PROXY'
   | 'MCP_ALLOWED_ORIGINS'
   | 'MCP_INTERNAL_URL'
+  | 'AGENT_BACKUP_PROVIDER'
   | 'AGENT_PRICE_INPUT_PER_MTOK'
   | 'AGENT_PRICE_OUTPUT_PER_MTOK'
 > & {
@@ -53,6 +59,7 @@ export type AppEnv = Omit<
   mcpAllowedOrigins: string[];
   mcpInternalUrl: string;
   trustProxy: number;
+  agentBackupProvider: 'openrouter' | 'groq' | 'google' | null;
   agentPriceInputPerMTok: number | null;
   agentPriceOutputPerMTok: number | null;
 };
@@ -89,10 +96,12 @@ export function loadEnv(raw: NodeJS.ProcessEnv = process.env): AppEnv {
     ORDER_STAGE_PREPARING_SEC: parsed.ORDER_STAGE_PREPARING_SEC,
     ORDER_STAGE_OUT_FOR_DELIVERY_SEC: parsed.ORDER_STAGE_OUT_FOR_DELIVERY_SEC,
     AGENT_PROVIDER: parsed.AGENT_PROVIDER,
+    agentBackupProvider: parsed.AGENT_BACKUP_PROVIDER ?? null,
     OPENROUTER_API_KEY: parsed.OPENROUTER_API_KEY,
     GROQ_API_KEY: parsed.GROQ_API_KEY,
     GOOGLE_GENERATIVE_AI_API_KEY: parsed.GOOGLE_GENERATIVE_AI_API_KEY,
     AGENT_MODEL: parsed.AGENT_MODEL,
+    AGENT_BACKUP_MODEL: parsed.AGENT_BACKUP_MODEL,
     agentPriceInputPerMTok: parsed.AGENT_PRICE_INPUT_PER_MTOK ?? null,
     agentPriceOutputPerMTok: parsed.AGENT_PRICE_OUTPUT_PER_MTOK ?? null,
     AGENT_MAX_STEPS: parsed.AGENT_MAX_STEPS,

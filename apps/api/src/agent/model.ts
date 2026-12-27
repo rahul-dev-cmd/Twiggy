@@ -14,6 +14,8 @@ export interface AgentModelConfig {
 export interface AgentModelEnv {
   AGENT_PROVIDER: AgentProvider;
   AGENT_MODEL: string;
+  agentBackupProvider?: AgentProvider | null;
+  AGENT_BACKUP_MODEL?: string;
   OPENROUTER_API_KEY: string;
   GROQ_API_KEY: string;
   GOOGLE_GENERATIVE_AI_API_KEY: string;
@@ -49,6 +51,14 @@ export function createAgentModel(config: AgentModelConfig): LanguageModel {
   });
 }
 
+function getProviderApiKey(provider: AgentProvider, env: AgentModelEnv): string {
+  return provider === 'groq'
+    ? env.GROQ_API_KEY.trim()
+    : provider === 'google'
+      ? env.GOOGLE_GENERATIVE_AI_API_KEY.trim()
+      : env.OPENROUTER_API_KEY.trim();
+}
+
 /** Resolves the configured provider model from validated env vars, or null if incomplete. */
 export function resolveAgentModelFromEnv(env: AgentModelEnv): LanguageModel | null {
   const modelId = env.AGENT_MODEL.trim();
@@ -56,12 +66,7 @@ export function resolveAgentModelFromEnv(env: AgentModelEnv): LanguageModel | nu
     return null;
   }
 
-  const apiKey =
-    env.AGENT_PROVIDER === 'groq'
-      ? env.GROQ_API_KEY.trim()
-      : env.AGENT_PROVIDER === 'google'
-        ? env.GOOGLE_GENERATIVE_AI_API_KEY.trim()
-        : env.OPENROUTER_API_KEY.trim();
+  const apiKey = getProviderApiKey(env.AGENT_PROVIDER, env);
   if (!apiKey) {
     return null;
   }
@@ -71,6 +76,27 @@ export function resolveAgentModelFromEnv(env: AgentModelEnv): LanguageModel | nu
     apiKey,
     modelId,
   });
+}
+
+/**
+ * Resolves an optional backup provider model (AGENT_BACKUP_PROVIDER + AGENT_BACKUP_MODEL)
+ * used once if the primary model fails after retrying. Returns null when unset, incomplete,
+ * or identical to the primary provider/model.
+ */
+export function resolveBackupAgentModelFromEnv(env: AgentModelEnv): LanguageModel | null {
+  const provider = env.agentBackupProvider ?? null;
+  const modelId = (env.AGENT_BACKUP_MODEL ?? '').trim();
+  if (!provider || !modelId) {
+    return null;
+  }
+  if (provider === env.AGENT_PROVIDER && modelId === env.AGENT_MODEL.trim()) {
+    return null;
+  }
+  const apiKey = getProviderApiKey(provider, env);
+  if (!apiKey) {
+    return null;
+  }
+  return createAgentModel({ provider, apiKey, modelId });
 }
 
 /** Safely extracts OpenRouter USD cost from provider metadata (returns null for Groq, Google, or when absent). */
